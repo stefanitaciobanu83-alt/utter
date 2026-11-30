@@ -242,7 +242,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         sessionPhrases.clear()
         sessionInserted.setLength(0)
         aiThisSession = prefs.aiEnabled && prefs.aiBaseUrl.isNotBlank()
-        dictation.start(prefs.activeLanguage, prefs.preferOffline)
+        dictation.start(prefs.activeLanguage, prefs.preferOffline, prefs.autoPunctuation)
     }
 
     private fun hasMicPermission() =
@@ -290,8 +290,21 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         if (aiThisSession && sessionPhrases.isNotEmpty()) {
             polishAndInsert()
         } else {
+            if (prefs.autoPunctuation && sessionInserted.isNotEmpty()) closeSentence()
             saveHistory()
         }
+    }
+
+    /** Adds "." or "?" after what we just typed, if it ends mid-sentence and the cursor hasn't moved. */
+    private fun closeSentence() {
+        val ic = currentInputConnection ?: return
+        if (lastInserted.isEmpty()) return
+        val before = textBeforeCursor().toString()
+        if (!before.endsWith(lastInserted)) return
+        val end = TextCleaner.sentenceEnd(before) ?: return
+        ic.commitText(end, 1)
+        lastInserted += end
+        sessionInserted.append(end)
     }
 
     override fun onInfo(message: String) {
@@ -309,6 +322,8 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         currentInputConnection?.getTextBeforeCursor(200, 0) ?: ""
 
     private fun insertCleaned(raw: String) {
+        // A pause ended the previous phrase: close that sentence before continuing.
+        if (prefs.autoPunctuation && sessionInserted.isNotEmpty()) closeSentence()
         val text = TextCleaner.clean(raw, textBeforeCursor(), prefs.cleanerOptions())
         insertFinal(text)
     }

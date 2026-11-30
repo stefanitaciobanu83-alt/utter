@@ -46,6 +46,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("auto_start", false)
         set(v) = sp.edit().putBoolean("auto_start", v).apply()
 
+    var autoPunctuation: Boolean
+        get() = sp.getBoolean("auto_punct", true)
+        set(v) = sp.edit().putBoolean("auto_punct", v).apply()
+
     var removeFillers: Boolean
         get() = sp.getBoolean("remove_fillers", true)
         set(v) = sp.edit().putBoolean("remove_fillers", v).apply()

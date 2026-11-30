@@ -47,6 +47,27 @@ object TextCleaner {
 
     fun isScratchCommand(raw: String): Boolean = SCRATCH.matches(raw)
 
+    // Words that usually start a question (English + Romanian).
+    private val QUESTION_START = Regex(
+        """^(what|why|how|when|where|who|whom|whose|which|is|are|am|was|were|do|does|did|can|could|""" +
+            """would|will|shall|should|may|might|have|has|had|isn't|aren't|wasn't|don't|doesn't|didn't|""" +
+            """can't|couldn't|won't|wouldn't|shouldn't|ce|de ce|cum|unde|când|cand|cine|care|cât|cat|""" +
+            """câte|cate|câți|cati|oare|poți|poti|puteți|puteti|vrei|vreți|vreti)(?![\p{L}'])""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * If [before] ends mid-sentence (with a letter or digit), returns the punctuation that
+     * should close it: "?" if the sentence starts like a question, otherwise ".". Else null.
+     */
+    fun sentenceEnd(before: CharSequence?): String? {
+        val t = before?.trimEnd(' ', '\t') ?: return null
+        if (t.isEmpty() || !t.last().isLetterOrDigit()) return null
+        val lastSentence = t.split('.', '!', '?', '\n').last().trim()
+        if (lastSentence.isEmpty()) return null
+        return if (QUESTION_START.containsMatchIn(lastSentence)) "?" else "."
+    }
+
     /**
      * @param raw    text from the recognizer
      * @param before text immediately before the cursor (for spacing and capitalisation)

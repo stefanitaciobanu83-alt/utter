@@ -494,6 +494,8 @@ class MainActivity : Activity() {
         cardTitle(clean, "Cleanup")
         switchRow(clean, "Remove filler words", "um, uh, hmm…", prefs.removeFillers) { prefs.removeFillers = it }
         switchRow(clean, "Remove stutters", "\"I I want\" → \"I want\"", prefs.removeRepeats) { prefs.removeRepeats = it }
+        switchRow(clean, "Automatic punctuation", "Adds commas, periods and question marks for you",
+            prefs.autoPunctuation) { prefs.autoPunctuation = it }
         switchRow(clean, "Spoken punctuation", "\"comma\", \"period\", \"new line\"…", prefs.spokenPunctuation) { prefs.spokenPunctuation = it }
         switchRow(clean, "Auto-capitalise", "Capital letter at the start of sentences", prefs.autoCapitalize) { prefs.autoCapitalize = it }
 

@@ -82,4 +82,16 @@ class TextCleanerTest {
         assertEquals(" Next one", TextCleaner.fitToContext("next one", "Done."))
         assertEquals(" and more", TextCleaner.fitToContext("and more", "Some text"))
     }
+
+    @Test fun sentenceEnd() {
+        assertEquals(".", TextCleaner.sentenceEnd("I went home"))
+        assertEquals("?", TextCleaner.sentenceEnd("Done. Can you call me"))
+        assertEquals("?", TextCleaner.sentenceEnd("What time is it"))
+        assertEquals("?", TextCleaner.sentenceEnd("De ce nu vii"))
+        assertEquals(".", TextCleaner.sentenceEnd("Mâine merg la mare"))
+        assertEquals(null, TextCleaner.sentenceEnd("Already closed."))
+        assertEquals(null, TextCleaner.sentenceEnd("Is it?"))
+        assertEquals(null, TextCleaner.sentenceEnd(""))
+        assertEquals(".", TextCleaner.sentenceEnd("Whatever you say"))
+    }
 }

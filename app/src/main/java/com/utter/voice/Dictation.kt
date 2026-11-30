@@ -38,6 +38,7 @@ class Dictation(
     private var wantListening = false
     private var language = ""
     private var preferOffline = true
+    private var autoPunctuation = true
     private var finishPending = false
     /** True when using Android's fully on-device recogniser (Android 12+). */
     private var useOnDevice = false
@@ -48,9 +49,10 @@ class Dictation(
 
     fun isAvailable() = SpeechRecognizer.isRecognitionAvailable(context)
 
-    fun start(language: String, preferOffline: Boolean) {
+    fun start(language: String, preferOffline: Boolean, autoPunctuation: Boolean = true) {
         this.language = language
         this.preferOffline = preferOffline
+        this.autoPunctuation = autoPunctuation
         if (wantListening) return
         if (!isAvailable()) {
             listener.onError("No speech recognition service found. Install or enable the Google app.")
@@ -125,6 +127,11 @@ class Dictation(
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             if (language.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+            // Android 13+: ask the engine to add punctuation and formatting itself.
+            if (autoPunctuation && Build.VERSION.SDK_INT >= 33) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
+                putExtra(RecognizerIntent.EXTRA_HIDE_PARTIAL_TRAILING_PUNCTUATION, true)
+            }
         }
         try {
             recognizer?.startListening(intent)
