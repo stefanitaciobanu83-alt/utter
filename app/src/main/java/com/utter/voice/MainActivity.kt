@@ -79,14 +79,6 @@ class MainActivity : Activity() {
         if (showLastCrash()) return
         prefs = Prefs(this)
 
-        window.statusBarColor = pageBg
-        window.navigationBarColor = cardBg
-        if (!dark && android.os.Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
-        }
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pageBg)
@@ -114,6 +106,7 @@ class MainActivity : Activity() {
         }
         root.addView(tabBar, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
+        styleSystemBars()
 
         showTab(intent?.getIntExtra(EXTRA_TAB, TAB_HOME) ?: TAB_HOME)
     }
@@ -163,6 +156,19 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(box)
         return true
+    }
+
+    /** Must run after setContentView: the window's decor view doesn't exist before that. */
+    private fun styleSystemBars() {
+        runCatching {
+            window.statusBarColor = pageBg
+            window.navigationBarColor = cardBg
+            if (!dark && android.os.Build.VERSION.SDK_INT >= 30) {
+                val flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                window.insetsController?.setSystemBarsAppearance(flags, flags)
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
