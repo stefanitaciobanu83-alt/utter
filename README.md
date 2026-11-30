@@ -17,6 +17,8 @@ No account, no subscription, no ads, no tracking.
 
 ## Get the APK
 
+**Direct download:** https://github.com/stefanitaciobanu83-alt/utter/releases/latest/download/Utter.apk
+
 ### Option A: build it free on GitHub (no software needed)
 1. Create a new repository on github.com and upload this folder's contents (or `git push` it).
 2. Open the **Actions** tab. The "Build APK" workflow runs automatically.
