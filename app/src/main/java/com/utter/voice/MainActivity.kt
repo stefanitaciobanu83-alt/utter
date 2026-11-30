@@ -313,7 +313,8 @@ class MainActivity : Activity() {
         cardTitle(tips, "How to use it")
         tip(tips, "🎤", "Tap the mic to start, tap again to stop. Or hold it while you talk.")
         tip(tips, "✍️", "Say \"comma\", \"period\", \"question mark\", \"new line\" or \"new paragraph\".")
-        tip(tips, "↩️", "Say \"scratch that\" to delete what you just said.")
+        tip(tips, "🇷🇴", "În română: \"virgulă\", \"punct\", \"semnul întrebării\", \"două puncte\", \"rând nou\", \"paragraf nou\".")
+        tip(tips, "↩️", "Say \"scratch that\" (or \"șterge asta\") to delete what you just said.")
         tip(tips, "🌐", "The language key (e.g. EN) switches language. Hold it to manage languages.")
         tip(tips, "⌨️", "Tap 🌐 at the top left to go back to your normal keyboard.")
     }
@@ -507,11 +508,11 @@ class MainActivity : Activity() {
     private fun renderSettings() {
         val clean = card()
         cardTitle(clean, "Cleanup")
-        switchRow(clean, "Remove filler words", "um, uh, hmm…", prefs.removeFillers) { prefs.removeFillers = it }
+        switchRow(clean, "Remove filler words", "um, uh, hmm… / ăă, îî…", prefs.removeFillers) { prefs.removeFillers = it }
         switchRow(clean, "Remove stutters", "\"I I want\" → \"I want\"", prefs.removeRepeats) { prefs.removeRepeats = it }
         switchRow(clean, "Automatic punctuation", "Adds commas, periods and question marks for you",
             prefs.autoPunctuation) { prefs.autoPunctuation = it }
-        switchRow(clean, "Spoken punctuation", "\"comma\", \"period\", \"new line\"…", prefs.spokenPunctuation) { prefs.spokenPunctuation = it }
+        switchRow(clean, "Spoken punctuation", "\"comma\", \"new line\"… / \"virgulă\", \"rând nou\"…", prefs.spokenPunctuation) { prefs.spokenPunctuation = it }
         switchRow(clean, "Auto-capitalise", "Capital letter at the start of sentences", prefs.autoCapitalize) { prefs.autoCapitalize = it }
 
         val kb = card()

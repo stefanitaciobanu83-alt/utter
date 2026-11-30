@@ -94,4 +94,22 @@ class TextCleanerTest {
         assertEquals(null, TextCleaner.sentenceEnd(""))
         assertEquals(".", TextCleaner.sentenceEnd("Whatever you say"))
     }
+
+    @Test fun romanianCommands() {
+        assertEquals("Bună, ce faci?", c("bună virgulă ce faci semnul întrebării"))
+        assertEquals("Salut.\nVin mâine", c("salut punct rând nou vin mâine"))
+        assertEquals("Lista: pâine; lapte", c("lista două puncte pâine punct și virgulă lapte"))
+        assertEquals("Din punct de vedere tehnic", c("din punct de vedere tehnic"))
+        assertEquals("Fara diacritice, merge.", c("fara diacritice virgula merge punct"))
+        assertEquals("Unu.\n\nDoi", c("unu punct paragraf nou doi"))
+    }
+
+    @Test fun romanianFillersAndScratch() {
+        assertEquals("Cred că vin", c("ăă cred că îî vin"))
+        assertEquals("Ăla e bun", c("ăla e bun"))
+        assertTrue(TextCleaner.isScratchCommand("Șterge asta"))
+        assertTrue(TextCleaner.isScratchCommand("sterge asta"))
+        assertTrue(TextCleaner.isScratchCommand("anulează"))
+        assertFalse(TextCleaner.isScratchCommand("șterge asta de pe masă"))
+    }
 }

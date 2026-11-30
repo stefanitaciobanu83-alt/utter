@@ -16,10 +16,20 @@ object TextCleaner {
         val replacements: Map<String, String> = emptyMap(),
     )
 
-    private val SCRATCH = Regex("""^\s*(scratch that|delete that|undo that)\s*[.!]?\s*$""", RegexOption.IGNORE_CASE)
+    private val CI = setOf(RegexOption.IGNORE_CASE)
 
-    // Ordered longest-first so "new paragraph" wins over "new line" etc.
-    private val SPOKEN = listOf(
+    private val SCRATCH = Regex(
+        """^\s*(scratch that|delete that|undo that|""" +
+            """[șşs]terge asta|[șşs]terge ultima|anuleaz[ăa]|anuleaz[ăa] asta)\s*[.!]?\s*$""",
+        CI
+    )
+
+    /**
+     * Spoken commands -> symbols. Each key is a regex fragment (matched as whole words,
+     * case-insensitively). Ordered so longer phrases win ("punct și virgulă" before "punct").
+     */
+    private val SPOKEN: List<Pair<Regex, String>> = listOf(
+        // ---- English
         "new paragraph" to "\n\n",
         "next paragraph" to "\n\n",
         "new line" to "\n",
@@ -37,10 +47,27 @@ object TextCleaner {
         "open paren" to "(",
         "close paren" to ")",
         "smiley face" to ":)",
-    )
+        // ---- Romanian (with or without diacritics)
+        "paragraf nou" to "\n\n",
+        "r[âa]nd nou" to "\n",
+        "linie nou[ăa]" to "\n",
+        "semnul [îi]ntreb[ăa]rii" to "?",
+        "semn de [îi]ntrebare" to "?",
+        "semnul exclam[ăa]rii" to "!",
+        "semn de exclamare" to "!",
+        "punct [șşs]i virgul[ăa]" to ";",
+        "dou[ăa] puncte" to ":",
+        "deschide paranteza" to "(",
+        "[îi]nchide paranteza" to ")",
+        "virgul[ăa]" to ",",
+        // "punct" but not "punct de vedere" (point of view)
+        "punct(?!\\s+de\\s+vedere)" to ".",
+    ).map { (pattern, sym) -> Regex("(?<![\\p{L}])(?:$pattern)(?![\\p{L}])", CI) to sym }
 
     private val FILLERS = Regex(
-        """(?i)(?:,\s*)?(?<![\p{L}'])(?:u+m+|u+h+m*|e+r+m+|e+r+|a+h+|h+m+|m+h*m+)(?![\p{L}'])(?:\s*,)?"""
+        // English: um, uh, er, ah, hmm, mm   ·   Romanian: ă, ăă, îî, ăm, îm, â
+        """(?:,\s*)?(?<![\p{L}'])(?:u+m+|u+h+m*|e+r+m+|e+r+|a+h+|h+m+|m+h*m+|ă+m*|î+m*|â+m*)(?![\p{L}'])(?:\s*,)?""",
+        CI
     )
     private val REPEATS = Regex("""(?i)\b([\p{L}']+)(?:\s+\1\b)+""")
     private val LONE_I = Regex("""(?<![\p{L}'])i(?=$|[\s,.!?;:'])""")
@@ -53,7 +80,7 @@ object TextCleaner {
             """would|will|shall|should|may|might|have|has|had|isn't|aren't|wasn't|don't|doesn't|didn't|""" +
             """can't|couldn't|won't|wouldn't|shouldn't|ce|de ce|cum|unde|când|cand|cine|care|cât|cat|""" +
             """câte|cate|câți|cati|oare|poți|poti|puteți|puteti|vrei|vreți|vreti)(?![\p{L}'])""",
-        RegexOption.IGNORE_CASE
+        CI
     )
 
     /**
@@ -91,8 +118,7 @@ object TextCleaner {
         }
 
         if (opts.spokenPunctuation) {
-            for ((phrase, sym) in SPOKEN) {
-                val re = Regex("(?i)(?<![\\p{L}])" + Regex.escape(phrase) + "(?![\\p{L}])")
+            for ((re, sym) in SPOKEN) {
                 t = re.replace(t) { "\u0000" + sym + "\u0000" }
             }
         }
