@@ -60,23 +60,51 @@ object LanguageSupport {
         if (!tag.isNullOrBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
     }
 
-    private fun newRecognizer(context: Context): SpeechRecognizer =
-        if (canDownloadInApp(context)) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-        else SpeechRecognizer.createSpeechRecognizer(context)
-
     /** Must be called on the main thread. Calls back with null if unsupported or on error. */
     fun query(context: Context, callback: (Status?) -> Unit) {
         if (!canQuery() || !SpeechRecognizer.isRecognitionAvailable(context)) {
             callback(null); return
         }
-        val recognizer = try { newRecognizer(context) } catch (e: Exception) { callback(null); return }
+        // Ask the regular recogniser (online + its own offline packs) and, if present,
+        // the fully on-device one, then merge what they report.
+        queryOne(context, onDevice = false) { regular ->
+            if (!canDownloadInApp(context)) {
+                callback(regular); return@queryOne
+            }
+            queryOne(context, onDevice = true) { device ->
+                callback(merge(regular, device))
+            }
+        }
+    }
+
+    private fun merge(a: Status?, b: Status?): Status? {
+        if (a == null) return b
+        if (b == null) return a
+        return Status(
+            installed = a.installed + b.installed,
+            pending = a.pending + b.pending,
+            offlineCapable = a.offlineCapable + b.offlineCapable,
+            online = a.online + b.online,
+        )
+    }
+
+    private fun queryOne(context: Context, onDevice: Boolean, callback: (Status?) -> Unit) {
+        val recognizer = try {
+            if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            else SpeechRecognizer.createSpeechRecognizer(context)
+        } catch (e: Exception) {
+            callback(null); return
+        }
         var done = false
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
         fun finish(s: Status?) {
             if (done) return
             done = true
-            recognizer.destroy()
+            runCatching { recognizer.destroy() }
             callback(s)
         }
+        // Some engines never answer; don't leave the screen waiting forever.
+        main.postDelayed({ finish(null) }, 5000)
         try {
             recognizer.checkRecognitionSupport(intentFor(null), context.mainExecutor,
                 object : RecognitionSupportCallback {

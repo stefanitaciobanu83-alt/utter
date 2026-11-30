@@ -414,13 +414,17 @@ class MainActivity : Activity() {
             return
         }
         val mine = prefs.languages.toSet()
-        val source = langStatus?.all()?.takeIf { it.isNotEmpty() } ?: LanguageSupport.COMMON.toSet()
+        // What the phone reports, plus common languages it may not list (they can still work online).
+        val reported = langStatus?.all().orEmpty()
+        val reportedLangs = reported.map { Locale.forLanguageTag(it).language }.toSet()
+        val source = reported + LanguageSupport.COMMON.filter { Locale.forLanguageTag(it).language !in reportedLangs || it in reported }
         val q = langFilter.trim().lowercase()
         val list = source.filter { it !in mine }
             .map { it to LanguageSupport.displayName(it) }
             .filter { (tag, name) ->
                 q.isEmpty() || name.lowercase().contains(q) || tag.lowercase().contains(q) ||
-                    Locale.forLanguageTag(tag).displayName.lowercase().contains(q)
+                    Locale.forLanguageTag(tag).displayName.lowercase().contains(q) ||
+                    Locale.forLanguageTag(tag).getDisplayName(Locale.ENGLISH).lowercase().contains(q)
             }
             .sortedWith(compareByDescending<Pair<String, String>> { isOfflineReady(it.first) }.thenBy { it.second })
         if (list.isEmpty()) {
@@ -458,7 +462,7 @@ class MainActivity : Activity() {
             in s.pending -> "Downloading…"
             in s.offlineCapable -> if (tag in s.online) "Online · can be downloaded for offline" else "Can be downloaded for offline"
             in s.online -> "Online only"
-            else -> "May not be supported on this phone"
+            else -> "Not listed by your phone · try it, it may work online"
         }
     }
 
