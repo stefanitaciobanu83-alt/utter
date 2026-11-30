@@ -37,6 +37,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
 
     private var preview: TextView? = null
     private var mic: MicView? = null
+    private var langKey: TextView? = null
 
     /** Raw phrases collected this session (used by AI polish mode). */
     private val sessionPhrases = mutableListOf<String>()
@@ -109,8 +110,12 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         // Row 2:  settings   [ space ]   ?   enter
         val row2 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         row2.addView(key("⚙", "Utter settings") { openSettings() }, weight(1f, dp(48)))
+        langKey = key(langLabel(), "Switch dictation language") { cycleLanguage() }.apply {
+            setOnLongClickListener { openSettings(MainActivity.TAB_LANGUAGES); true }
+        }
+        row2.addView(langKey, weight(1f, dp(48)))
+        row2.addView(key("space", "Space") { type(" ") }, weight(3f, dp(48)))
         row2.addView(key("?", "Question mark") { type("?") }, weight(1f, dp(48)))
-        row2.addView(key("space", "Space") { type(" ") }, weight(4f, dp(48)))
         row2.addView(key("⏎", "Enter") { enter() }, weight(1.5f, dp(48)))
         root.addView(row2, LinearLayout.LayoutParams(-1, -2))
 
@@ -191,6 +196,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         mic?.setListening(dictation.isListening)
+        langKey?.text = langLabel()
         if (!dictation.isListening) showIdle()
         if (!restarting && prefs.autoStart && hasMicPermission() && !dictation.isListening) startDictation()
     }
@@ -236,7 +242,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         sessionPhrases.clear()
         sessionInserted.setLength(0)
         aiThisSession = prefs.aiEnabled && prefs.aiBaseUrl.isNotBlank()
-        dictation.start(prefs.language, prefs.preferOffline)
+        dictation.start(prefs.activeLanguage, prefs.preferOffline)
     }
 
     private fun hasMicPermission() =
@@ -286,6 +292,10 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         } else {
             saveHistory()
         }
+    }
+
+    override fun onInfo(message: String) {
+        showMessage(message)
     }
 
     override fun onError(message: String) {
@@ -403,8 +413,28 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         }
     }
 
-    private fun openSettings() {
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    private fun langLabel(): String {
+        val lang = prefs.activeLanguage
+        return if (lang.isBlank()) "🌍" else LanguageSupport.shortLabel(lang)
+    }
+
+    private fun cycleLanguage() {
+        val list = prefs.languages
+        if (list.size < 2) {
+            showMessage(if (list.isEmpty()) "Hold this key to choose your languages" else
+                "Only one language. Hold this key to add more.")
+            return
+        }
+        if (dictation.isListening) dictation.stop()
+        val next = prefs.cycleLanguage()
+        langKey?.text = langLabel()
+        showMessage("Language: ${LanguageSupport.displayName(next)}")
+    }
+
+    private fun openSettings(tab: Int = MainActivity.TAB_HOME) {
+        startActivity(Intent(this, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_TAB, tab)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
     }
 }
 

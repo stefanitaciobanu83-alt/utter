@@ -2,164 +2,135 @@ package com.utter.voice
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsetsController
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 
-/** Setup + settings screen. Everything is built in code to keep the project small. */
+/** Setup + settings, in four tabs. Built in code to keep the project small. */
 class MainActivity : Activity() {
 
+    companion object {
+        const val EXTRA_TAB = "tab"
+        const val TAB_HOME = 0
+        const val TAB_LANGUAGES = 1
+        const val TAB_SETTINGS = 2
+        const val TAB_HISTORY = 3
+        private const val REQ_MIC = 1
+        private val TABS = listOf("🏠" to "Home", "🌐" to "Languages", "⚙" to "Settings", "🕘" to "History")
+    }
+
     private lateinit var prefs: Prefs
-    private lateinit var root: LinearLayout
+    private lateinit var header: TextView
+    private lateinit var scroll: ScrollView
+    private lateinit var content: LinearLayout
+    private lateinit var tabBar: LinearLayout
+    private var tab = TAB_HOME
 
-    private lateinit var micStep: Button
-    private lateinit var enableStep: Button
-    private lateinit var pickStep: Button
-    private lateinit var historyBox: LinearLayout
+    // Languages tab state
+    private var langStatus: LanguageSupport.Status? = null
+    private var langStatusLoaded = false
+    private val downloading = mutableMapOf<String, String>()
+    private var addListBox: LinearLayout? = null
+    private var langFilter = ""
 
-    private lateinit var language: EditText
-    private lateinit var dictionary: EditText
-    private lateinit var aiUrl: EditText
-    private lateinit var aiKey: EditText
-    private lateinit var aiModel: EditText
-    private lateinit var aiStyle: EditText
-
+    // ---- colours
     private val dark get() =
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    private val fg get() = if (dark) 0xFFECEAF4.toInt() else 0xFF1C1B22.toInt()
-    private val muted get() = if (dark) 0xFF9E9AAE.toInt() else 0xFF6B6780.toInt()
-    private val card get() = if (dark) 0xFF26242E.toInt() else 0xFFFFFFFF.toInt()
-    private val pageBg get() = if (dark) 0xFF1C1B22.toInt() else 0xFFF4F2FA.toInt()
+    private val pageBg get() = if (dark) 0xFF141318.toInt() else 0xFFF4F2FA.toInt()
+    private val cardBg get() = if (dark) 0xFF221F2A.toInt() else 0xFFFFFFFF.toInt()
+    private val fg get() = if (dark) 0xFFEDEAF6.toInt() else 0xFF1C1B22.toInt()
+    private val muted get() = if (dark) 0xFFA29DB4.toInt() else 0xFF676279.toInt()
+    private val accent get() = if (dark) 0xFF7A6BF0.toInt() else 0xFF5B4BDB.toInt()
+    private val accentSoft get() = if (dark) 0xFF2F2A4A.toInt() else 0xFFE9E6FB.toInt()
+    private val good = 0xFF2E9E5B.toInt()
+    private val ripple get() = if (dark) 0x33FFFFFF else 0x22000000
+
+    // ------------------------------------------------------------------ lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        title = getString(R.string.app_name)
 
-        root = LinearLayout(this).apply {
+        window.statusBarColor = pageBg
+        window.navigationBarColor = cardBg
+        if (!dark && android.os.Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+        }
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(32))
-        }
-        val scroll = ScrollView(this).apply {
             setBackgroundColor(pageBg)
-            addView(root)
+            fitsSystemWindows = true
         }
-        setContentView(scroll)
-
-        header("Free voice typing for every app",
-            "Tap the mic, speak naturally, and Utter types clean text — fillers removed, punctuation fixed. " +
-                "Uses your phone's built-in speech engine. No account, no subscription.")
-
-        // ---- Setup
-        val setup = section("Setup")
-        micStep = stepButton(setup) { requestMic() }
-        enableStep = stepButton(setup) { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-        pickStep = stepButton(setup) {
-            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
-        }
-        note(setup, "Tip: keep your normal keyboard too. Tap 🌐 on Utter to switch back and forth.")
-
-        // ---- Try it
-        val tryIt = section("Try it")
-        tryIt.addView(EditText(this).apply {
-            hint = "Tap here, switch to Utter, and start talking…"
-            minLines = 3
-            gravity = Gravity.TOP
+        header = TextView(this).apply {
             setTextColor(fg)
-            setHintTextColor(muted)
-        }, LinearLayout.LayoutParams(-1, -2))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(20), dp(18), dp(20), dp(6))
+        }
+        root.addView(header)
 
-        // ---- Cleanup
-        val clean = section("Cleanup")
-        toggle(clean, "Remove filler words (um, uh…)", prefs.removeFillers) { prefs.removeFillers = it }
-        toggle(clean, "Remove stutters (\"I I want\")", prefs.removeRepeats) { prefs.removeRepeats = it }
-        toggle(clean, "Spoken punctuation (\"comma\", \"new line\"…)", prefs.spokenPunctuation) { prefs.spokenPunctuation = it }
-        toggle(clean, "Auto-capitalise sentences", prefs.autoCapitalize) { prefs.autoCapitalize = it }
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(24))
+        }
+        scroll = ScrollView(this).apply { addView(content); isFillViewport = true }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        // ---- Speech
-        val speech = section("Speech")
-        toggle(speech, "Prefer offline recognition (private, works without internet)", prefs.preferOffline) { prefs.preferOffline = it }
-        toggle(speech, "Start listening as soon as the keyboard opens", prefs.autoStart) { prefs.autoStart = it }
-        language = field(speech, "Language (e.g. en-US, ro-RO, es-ES). Blank = phone default", prefs.language)
-        speech.addView(Button(this).apply {
-            text = "Download offline voice packs"
-            setOnClickListener { openVoiceSettings() }
-        })
+        tabBar = LinearLayout(this).apply {
+            setBackgroundColor(cardBg)
+            elevation = dp(8).toFloat()
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
+        root.addView(tabBar, LinearLayout.LayoutParams(-1, -2))
+        setContentView(root)
 
-        // ---- Voice commands
-        val cmds = section("Voice commands")
-        note(cmds,
-            "• \"comma\", \"period\" / \"full stop\", \"question mark\", \"exclamation mark\", \"colon\"\n" +
-            "• \"new line\", \"new paragraph\"\n" +
-            "• \"scratch that\" — removes the last thing you said\n" +
-            "• Hold the mic to talk, release to finish. Or tap to start, tap again to stop.")
+        showTab(intent?.getIntExtra(EXTRA_TAB, TAB_HOME) ?: TAB_HOME)
+    }
 
-        // ---- Dictionary
-        val dict = section("Personal dictionary & shortcuts")
-        note(dict, "Fix names the engine gets wrong, or expand shortcuts. One per line: what you say = what gets typed")
-        dictionary = field(dict, "", prefs.dictionary, multiLine = true)
-
-        // ---- AI
-        val ai = section("AI polish (optional)")
-        note(ai,
-            "Rewrites each dictation with an AI model for better grammar, and handles corrections like \"no wait…\". " +
-            "Works with any OpenAI-compatible service. Free options: a Groq free-tier key (console.groq.com), " +
-            "or Ollama running on your own computer (e.g. http://192.168.1.10:11434/v1, no key). " +
-            "When this is off, nothing is sent anywhere by Utter.")
-        toggle(ai, "Use AI polish", prefs.aiEnabled) { prefs.aiEnabled = it }
-        aiUrl = field(ai, "API base URL", prefs.aiBaseUrl)
-        aiKey = field(ai, "API key", prefs.aiKey, password = true)
-        aiModel = field(ai, "Model", prefs.aiModel)
-        aiStyle = field(ai, "Style instructions (optional), e.g. \"British spelling, casual tone\"", prefs.aiStyle, multiLine = true)
-
-        // ---- History
-        val hist = section("Recent dictations (tap to copy)")
-        historyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        hist.addView(historyBox)
-        hist.addView(Button(this).apply {
-            text = "Clear history"
-            setOnClickListener { prefs.clearHistory(); refreshHistory() }
-        })
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasExtra(EXTRA_TAB)) showTab(intent.getIntExtra(EXTRA_TAB, TAB_HOME))
     }
 
     override fun onResume() {
         super.onResume()
-        refreshSetup()
-        refreshHistory()
+        if (tab == TAB_LANGUAGES) loadLanguageStatus()
+        render()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        // The keyboard picker is a dialog; refresh once it closes.
-        if (hasFocus) refreshSetup()
-    }
-
-    override fun onPause() {
-        prefs.language = language.text.toString()
-        prefs.dictionary = dictionary.text.toString()
-        prefs.aiBaseUrl = aiUrl.text.toString()
-        prefs.aiKey = aiKey.text.toString()
-        prefs.aiModel = aiModel.text.toString()
-        prefs.aiStyle = aiStyle.text.toString()
-        super.onPause()
+        // The keyboard picker is a dialog; refresh setup once it closes.
+        if (hasFocus && tab == TAB_HOME) render()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -167,17 +138,390 @@ class MainActivity : Activity() {
         if (requestCode == REQ_MIC && grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED &&
             !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
         ) {
-            // Permanently denied: send the user to the app's settings page.
+            Toast.makeText(this, "Allow the microphone under Permissions", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
-        refreshSetup()
+        render()
     }
 
-    // ------------------------------------------------------------------ setup state
+    // ------------------------------------------------------------------ tabs
 
-    private fun requestMic() {
-        if (!hasMic()) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+    private fun showTab(t: Int) {
+        tab = t.coerceIn(0, TABS.lastIndex)
+        if (tab == TAB_LANGUAGES) loadLanguageStatus()
+        buildTabBar()
+        render()
+        scroll.scrollTo(0, 0)
     }
+
+    private fun buildTabBar() {
+        tabBar.removeAllViews()
+        TABS.forEachIndexed { i, (icon, label) ->
+            val selected = i == tab
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, dp(6))
+                background = rippleBg(if (selected) accentSoft else cardBg, dp(16).toFloat())
+                setOnClickListener { showTab(i) }
+                contentDescription = label
+            }
+            item.addView(TextView(this).apply {
+                text = icon
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            })
+            item.addView(TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextColor(if (selected) accent else muted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            })
+            tabBar.addView(item, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+    }
+
+    private fun render() {
+        content.removeAllViews()
+        addListBox = null
+        header.text = TABS[tab].second.let { if (tab == TAB_HOME) "Utter" else it }
+        when (tab) {
+            TAB_HOME -> renderHome()
+            TAB_LANGUAGES -> renderLanguages()
+            TAB_SETTINGS -> renderSettings()
+            TAB_HISTORY -> renderHistory()
+        }
+    }
+
+    // ------------------------------------------------------------------ Home
+
+    private fun renderHome() {
+        subtitle("Free voice typing for every app. Speak naturally — Utter types clean text.")
+
+        val mic = hasMic()
+        val enabled = isEnabled()
+        val selected = isSelected()
+
+        val setup = card()
+        if (mic && enabled && selected) {
+            row(setup, "Utter is ready", "Open any app, tap a text box, then tap the purple mic.",
+                leading = badge("✓", good))
+        } else {
+            cardTitle(setup, "Get started")
+            stepRow(setup, 1, "Allow the microphone", "So Utter can hear you", mic)
+            stepRow(setup, 2, "Turn on the Utter keyboard", "Switch on \"Utter Voice Keyboard\" in the list", enabled)
+            stepRow(setup, 3, "Switch to Utter", "Pick Utter as your keyboard", selected)
+            when {
+                !mic -> primaryButton(setup, "Allow microphone") {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                }
+                !enabled -> primaryButton(setup, "Open keyboard settings") {
+                    startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                }
+                else -> primaryButton(setup, "Choose keyboard") { showKeyboardPicker() }
+            }
+        }
+
+        val tryIt = card()
+        cardTitle(tryIt, "Try it here")
+        tryIt.addView(EditText(this).apply {
+            hint = "Tap here, then tap the mic on the keyboard…"
+            minLines = 3
+            gravity = Gravity.TOP
+            setTextColor(fg)
+            setHintTextColor(muted)
+            background = roundedBg(pageBg, dp(12).toFloat())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(4) })
+        if (selected) secondaryButton(tryIt, "Switch keyboard") { showKeyboardPicker() }
+
+        val tips = card()
+        cardTitle(tips, "How to use it")
+        tip(tips, "🎤", "Tap the mic to start, tap again to stop. Or hold it while you talk.")
+        tip(tips, "✍️", "Say \"comma\", \"period\", \"question mark\", \"new line\" or \"new paragraph\".")
+        tip(tips, "↩️", "Say \"scratch that\" to delete what you just said.")
+        tip(tips, "🌐", "The language key (e.g. EN) switches language. Hold it to manage languages.")
+        tip(tips, "⌨️", "Tap 🌐 at the top left to go back to your normal keyboard.")
+    }
+
+    private fun stepRow(parent: LinearLayout, n: Int, title: String, sub: String, done: Boolean) {
+        row(parent, title, if (done) "Done" else sub,
+            leading = if (done) badge("✓", good) else badge(n.toString(), accent),
+            titleColor = if (done) muted else fg)
+    }
+
+    private fun tip(parent: LinearLayout, icon: String, text: String) {
+        val r = LinearLayout(this).apply {
+            gravity = Gravity.TOP
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        r.addView(TextView(this).apply {
+            this.text = icon
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setPadding(0, 0, dp(12), 0)
+        })
+        r.addView(TextView(this).apply {
+            this.text = text
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        parent.addView(r)
+    }
+
+    // ------------------------------------------------------------------ Languages
+
+    private fun loadLanguageStatus() {
+        LanguageSupport.query(this) { s ->
+            langStatus = s
+            langStatusLoaded = true
+            if (tab == TAB_LANGUAGES && !isFinishing) render()
+        }
+    }
+
+    private fun renderLanguages() {
+        subtitle("Choose the languages you speak. On the keyboard, tap the language key to switch between them.")
+
+        val mine = prefs.languages
+        val active = prefs.activeLanguage
+        val my = card()
+        cardTitle(my, "Your languages")
+        if (mine.isEmpty()) {
+            row(my, "Phone default", "${LanguageSupport.displayName(Locale.getDefault().toLanguageTag())} · add languages below",
+                leading = badge("✓", accent))
+        }
+        for (tag in mine) {
+            val isActive = tag == active
+            val trailing = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            if (canDownload(tag)) trailing.addView(pill("Download", filled = true) { startDownload(tag) })
+            trailing.addView(pill("✕", filled = false) {
+                prefs.languages = prefs.languages - tag
+                render()
+            }.apply { contentDescription = "Remove ${LanguageSupport.displayName(tag)}" },
+                LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+            row(my, LanguageSupport.displayName(tag),
+                (if (isActive) "In use · " else "") + statusText(tag),
+                leading = badge(LanguageSupport.shortLabel(tag), if (isActive) accent else muted),
+                trailing = trailing) {
+                prefs.activeLanguage = tag
+                render()
+            }
+        }
+        if (mine.size > 1) hint(my, "Tap a language to use it now.")
+
+        val offline = card()
+        cardTitle(offline, "Offline")
+        switchRow(offline, "Prefer offline recognition",
+            "Private and works without internet, once a language is downloaded", prefs.preferOffline) {
+            prefs.preferOffline = it
+        }
+        if (!LanguageSupport.canDownloadInApp(this)) {
+            hint(offline, "This phone downloads offline languages in the Google app.")
+            secondaryButton(offline, "Manage offline languages") {
+                if (!LanguageSupport.openOfflineSettings(this)) toast("Couldn't open offline settings")
+                else toast("Choose a language to download")
+            }
+        }
+
+        val add = card()
+        cardTitle(add, "Add a language")
+        val search = EditText(this).apply {
+            hint = "🔍  Search languages"
+            setText(langFilter)
+            setSingleLine()
+            setTextColor(fg)
+            setHintTextColor(muted)
+            background = roundedBg(pageBg, dp(12).toFloat())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    langFilter = s?.toString().orEmpty()
+                    fillAddList()
+                }
+            })
+        }
+        add.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        addListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        add.addView(addListBox)
+        fillAddList()
+    }
+
+    private fun fillAddList() {
+        val box = addListBox ?: return
+        box.removeAllViews()
+        if (LanguageSupport.canQuery() && !langStatusLoaded) {
+            hint(box, "Checking which languages your phone supports…")
+            return
+        }
+        val mine = prefs.languages.toSet()
+        val source = langStatus?.all()?.takeIf { it.isNotEmpty() } ?: LanguageSupport.COMMON.toSet()
+        val q = langFilter.trim().lowercase()
+        val list = source.filter { it !in mine }
+            .map { it to LanguageSupport.displayName(it) }
+            .filter { (tag, name) ->
+                q.isEmpty() || name.lowercase().contains(q) || tag.lowercase().contains(q) ||
+                    Locale.forLanguageTag(tag).displayName.lowercase().contains(q)
+            }
+            .sortedWith(compareByDescending<Pair<String, String>> { isOfflineReady(it.first) }.thenBy { it.second })
+        if (list.isEmpty()) {
+            hint(box, if (q.isEmpty()) "All available languages are already added." else "No language matches \"$langFilter\".")
+            return
+        }
+        for ((tag, name) in list) {
+            row(box, name, statusText(tag),
+                leading = badge(LanguageSupport.shortLabel(tag), muted),
+                trailing = pill("Add", filled = false) { addLanguage(tag) }) { addLanguage(tag) }
+        }
+    }
+
+    private fun addLanguage(tag: String) {
+        prefs.languages = prefs.languages + tag
+        if (prefs.languages.size == 1) prefs.activeLanguage = tag
+        toast("${LanguageSupport.displayName(tag)} added")
+        if (canDownload(tag)) startDownload(tag) else render()
+        scroll.post { scroll.smoothScrollTo(0, 0) }
+    }
+
+    private fun isOfflineReady(tag: String) = langStatus?.installed?.contains(tag) == true
+
+    private fun canDownload(tag: String): Boolean {
+        val s = langStatus ?: return false
+        return LanguageSupport.canDownloadInApp(this) && tag in s.offlineCapable &&
+            tag !in s.installed && tag !in s.pending && tag !in downloading
+    }
+
+    private fun statusText(tag: String): String {
+        downloading[tag]?.let { return it }
+        val s = langStatus ?: return if (LanguageSupport.canQuery()) "" else "Offline download: use \"Manage offline languages\""
+        return when (tag) {
+            in s.installed -> "✓ Works offline"
+            in s.pending -> "Downloading…"
+            in s.offlineCapable -> if (tag in s.online) "Online · can be downloaded for offline" else "Can be downloaded for offline"
+            in s.online -> "Online only"
+            else -> "May not be supported on this phone"
+        }
+    }
+
+    private fun startDownload(tag: String) {
+        downloading[tag] = "Starting download…"
+        render()
+        LanguageSupport.download(this, tag, object : LanguageSupport.DownloadListener {
+            override fun onProgress(percent: Int) {
+                downloading[tag] = "Downloading… $percent%"
+                if (tab == TAB_LANGUAGES) render()
+            }
+            override fun onDone(message: String) {
+                downloading.remove(tag)
+                toast("${LanguageSupport.displayName(tag)}: $message")
+                loadLanguageStatus()
+            }
+            override fun onFailed(message: String) {
+                downloading.remove(tag)
+                toast("${LanguageSupport.displayName(tag)}: $message")
+                loadLanguageStatus()
+            }
+        })
+    }
+
+    // ------------------------------------------------------------------ Settings
+
+    private fun renderSettings() {
+        val clean = card()
+        cardTitle(clean, "Cleanup")
+        switchRow(clean, "Remove filler words", "um, uh, hmm…", prefs.removeFillers) { prefs.removeFillers = it }
+        switchRow(clean, "Remove stutters", "\"I I want\" → \"I want\"", prefs.removeRepeats) { prefs.removeRepeats = it }
+        switchRow(clean, "Spoken punctuation", "\"comma\", \"period\", \"new line\"…", prefs.spokenPunctuation) { prefs.spokenPunctuation = it }
+        switchRow(clean, "Auto-capitalise", "Capital letter at the start of sentences", prefs.autoCapitalize) { prefs.autoCapitalize = it }
+
+        val kb = card()
+        cardTitle(kb, "Keyboard")
+        switchRow(kb, "Start listening right away", "The mic turns on when the keyboard opens", prefs.autoStart) { prefs.autoStart = it }
+
+        val dict = card()
+        cardTitle(dict, "Personal dictionary")
+        val count = TextCleaner.parseDictionary(prefs.dictionary).size
+        row(dict, "Words & shortcuts", "$count ${if (count == 1) "entry" else "entries"} · fix names, expand shortcuts",
+            trailing = pill("Edit", filled = false) { editDictionary() }) { editDictionary() }
+
+        val ai = card()
+        cardTitle(ai, "AI polish (optional)")
+        switchRow(ai, "Use AI polish", "Smarter grammar and fixes \"no wait, I mean…\"", prefs.aiEnabled) {
+            prefs.aiEnabled = it
+            render()
+        }
+        if (prefs.aiEnabled) {
+            hint(ai, "Free options: a Groq key from console.groq.com, or Ollama on your computer " +
+                "(e.g. http://192.168.1.10:11434/v1, no key needed).")
+            field(ai, "API address", prefs.aiBaseUrl) { prefs.aiBaseUrl = it }
+            field(ai, "API key", prefs.aiKey, password = true) { prefs.aiKey = it }
+            field(ai, "Model", prefs.aiModel) { prefs.aiModel = it }
+            field(ai, "Style (optional)", prefs.aiStyle, hintText = "e.g. casual tone, British spelling") { prefs.aiStyle = it }
+        } else {
+            hint(ai, "Off: nothing you say is sent anywhere by Utter.")
+        }
+
+        val about = card()
+        row(about, "Utter 1.0", "Free, no account, no ads. Your settings and history stay on this phone.")
+    }
+
+    private fun editDictionary() {
+        val edit = EditText(this).apply {
+            setText(prefs.dictionary)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 6
+            gravity = Gravity.TOP
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }
+        val wrap = LinearLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(edit, LinearLayout.LayoutParams(-1, -2))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Personal dictionary")
+            .setMessage("One per line:  what you say = what gets typed")
+            .setView(wrap)
+            .setPositiveButton("Save") { _, _ -> prefs.dictionary = edit.text.toString(); render() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ------------------------------------------------------------------ History
+
+    private fun renderHistory() {
+        val items = prefs.history()
+        if (items.isEmpty()) {
+            val c = card()
+            row(c, "Nothing yet", "Your last 50 dictations will show up here. They're stored only on this phone.")
+            return
+        }
+        subtitle("Tap one to copy it.")
+        for (item in items) {
+            val c = card()
+            c.background = rippleBg(cardBg, dp(16).toFloat())
+            c.addView(TextView(this).apply {
+                text = item
+                setTextColor(fg)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                maxLines = 6
+            })
+            c.setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Utter", item))
+                toast("Copied")
+            }
+        }
+        secondaryButton(content, "Clear history") {
+            AlertDialog.Builder(this)
+                .setMessage("Delete all dictation history?")
+                .setPositiveButton("Delete") { _, _ -> prefs.clearHistory(); render() }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    // ------------------------------------------------------------------ setup checks
 
     private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
@@ -191,97 +535,54 @@ class MainActivity : Activity() {
         return current.startsWith("$packageName/")
     }
 
-    private fun refreshSetup() {
-        val mic = hasMic()
-        val enabled = isEnabled()
-        val selected = isSelected()
-        micStep.text = if (mic) "✓  1. Microphone allowed" else "1. Allow microphone"
-        enableStep.text = if (enabled) "✓  2. Utter keyboard turned on" else "2. Turn on the Utter keyboard"
-        pickStep.text = if (selected) "✓  3. Utter is your current keyboard" else "3. Switch to Utter"
-        micStep.isEnabled = !mic
-        pickStep.isEnabled = enabled
-    }
-
-    private fun refreshHistory() {
-        historyBox.removeAllViews()
-        val items = prefs.history()
-        if (items.isEmpty()) {
-            note(historyBox, "Nothing yet. Your last 50 dictations will appear here, stored only on this phone.")
-            return
-        }
-        for (item in items) {
-            historyBox.addView(TextView(this).apply {
-                text = item
-                setTextColor(fg)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setPadding(0, dp(8), 0, dp(8))
-                maxLines = 4
-                setOnClickListener {
-                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Utter", item))
-                    Toast.makeText(this@MainActivity, "Copied", Toast.LENGTH_SHORT).show()
-                }
-            })
-        }
-    }
-
-    private fun openVoiceSettings() {
-        for (action in listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_SETTINGS)) {
-            try {
-                startActivity(Intent(action))
-                Toast.makeText(this, "Look for \"Offline speech recognition\" or \"Languages\"", Toast.LENGTH_LONG).show()
-                return
-            } catch (_: Exception) {
-            }
-        }
+    private fun showKeyboardPicker() {
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
     }
 
     // ------------------------------------------------------------------ view helpers
 
-    private fun header(title: String, subtitle: String) {
-        root.addView(TextView(this).apply {
-            text = title
-            setTextColor(fg)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        root.addView(TextView(this).apply {
-            text = subtitle
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun dp(v: Int) =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun roundedBg(color: Int, radius: Float) =
+        GradientDrawable().apply { setColor(color); cornerRadius = radius }
+
+    private fun rippleBg(color: Int, radius: Float) =
+        RippleDrawable(ColorStateList.valueOf(ripple), roundedBg(color, radius), roundedBg(0xFFFFFFFF.toInt(), radius))
+
+    private fun subtitle(text: String) {
+        content.addView(TextView(this).apply {
+            this.text = text
             setTextColor(muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(0, dp(6), 0, dp(8))
+            setPadding(dp(4), 0, dp(4), dp(12))
         })
     }
 
-    private fun section(title: String): LinearLayout {
-        root.addView(TextView(this).apply {
-            text = title.uppercase()
-            setTextColor(muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.06f
-            setPadding(dp(4), dp(20), 0, dp(8))
-        })
-        val box = LinearLayout(this).apply {
+    private fun card(): LinearLayout {
+        val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = GradientDrawable().apply { setColor(card); cornerRadius = dp(14).toFloat() }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = roundedBg(cardBg, dp(16).toFloat())
+            isClickable = false
         }
-        root.addView(box, LinearLayout.LayoutParams(-1, -2))
-        return box
+        content.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        return c
     }
 
-    private fun stepButton(parent: LinearLayout, onClick: () -> Unit): Button {
-        val b = Button(this).apply {
-            isAllCaps = false
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            setOnClickListener { onClick() }
-        }
-        parent.addView(b, LinearLayout.LayoutParams(-1, -2))
-        return b
+    private fun cardTitle(parent: LinearLayout, text: String) {
+        parent.addView(TextView(this).apply {
+            this.text = text
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(6))
+        })
     }
 
-    private fun note(parent: LinearLayout, text: String) {
+    private fun hint(parent: LinearLayout, text: String) {
         parent.addView(TextView(this).apply {
             this.text = text
             setTextColor(muted)
@@ -290,49 +591,117 @@ class MainActivity : Activity() {
         })
     }
 
-    @Suppress("DEPRECATION")
-    private fun toggle(parent: LinearLayout, label: String, value: Boolean, onChange: (Boolean) -> Unit) {
-        parent.addView(Switch(this).apply {
-            text = label
+    private fun badge(text: String, color: Int): TextView = TextView(this).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        setTextColor(0xFFFFFFFF.toInt())
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (text.length > 2) 11f else 14f)
+        typeface = Typeface.DEFAULT_BOLD
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+    }
+
+    /** A tappable list row: [leading] title/subtitle [trailing]. */
+    private fun row(
+        parent: LinearLayout, title: String, sub: String?,
+        leading: View? = null, trailing: View? = null, titleColor: Int = fg,
+        onClick: (() -> Unit)? = null,
+    ): LinearLayout {
+        val r = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(60)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            if (onClick != null) {
+                background = rippleBg(0x00000000, dp(12).toFloat())
+                setOnClickListener { onClick() }
+            }
+        }
+        if (leading != null) {
+            r.addView(leading, (leading.layoutParams as? LinearLayout.LayoutParams ?: LinearLayout.LayoutParams(-2, -2))
+                .apply { rightMargin = dp(14) })
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this).apply {
+            text = title
+            setTextColor(titleColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        })
+        if (!sub.isNullOrBlank()) {
+            texts.addView(TextView(this).apply {
+                text = sub
+                setTextColor(muted)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        if (trailing != null) {
+            (trailing.parent as? ViewGroup)?.removeView(trailing)
+            r.addView(trailing, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        }
+        parent.addView(r, LinearLayout.LayoutParams(-1, -2))
+        return r
+    }
+
+    private fun switchRow(parent: LinearLayout, title: String, sub: String, value: Boolean, onChange: (Boolean) -> Unit) {
+        val sw = Switch(this).apply {
             isChecked = value
-            setTextColor(fg)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(0, dp(10), 0, dp(10))
             setOnCheckedChangeListener { _, checked -> onChange(checked) }
-        }, LinearLayout.LayoutParams(-1, -2))
+        }
+        row(parent, title, sub, trailing = sw) { sw.toggle() }
+    }
+
+    private fun pill(text: String, filled: Boolean, onClick: () -> Unit): TextView = TextView(this).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        minWidth = dp(44)
+        minHeight = dp(40)
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(if (filled) 0xFFFFFFFF.toInt() else accent)
+        background = rippleBg(if (filled) accent else accentSoft, dp(20).toFloat())
+        setOnClickListener { onClick() }
+    }
+
+    private fun primaryButton(parent: LinearLayout, text: String, onClick: () -> Unit) {
+        parent.addView(pill(text, filled = true, onClick).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(10) })
+    }
+
+    private fun secondaryButton(parent: LinearLayout, text: String, onClick: () -> Unit) {
+        parent.addView(pill(text, filled = false, onClick).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
     }
 
     private fun field(
         parent: LinearLayout, label: String, value: String,
-        multiLine: Boolean = false, password: Boolean = false,
-    ): EditText {
-        if (label.isNotEmpty()) {
-            parent.addView(TextView(this).apply {
-                text = label
-                setTextColor(muted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setPadding(0, dp(10), 0, 0)
-            })
-        }
-        val e = EditText(this).apply {
+        password: Boolean = false, hintText: String? = null, onChange: (String) -> Unit,
+    ) {
+        parent.addView(TextView(this).apply {
+            text = label
+            setTextColor(muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(4), dp(10), 0, dp(4))
+        })
+        parent.addView(EditText(this).apply {
             setText(value)
+            hint = hintText
+            setSingleLine()
             setTextColor(fg)
+            setHintTextColor(muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            inputType = when {
-                password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                multiLine -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            }
-            if (multiLine) { minLines = 3; gravity = Gravity.TOP }
-        }
-        parent.addView(e, LinearLayout.LayoutParams(-1, -2))
-        return e
-    }
-
-    private fun dp(v: Int) =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-
-    companion object {
-        private const val REQ_MIC = 1
+            background = roundedBg(pageBg, dp(12).toFloat())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) = onChange(s?.toString().orEmpty())
+            })
+        }, LinearLayout.LayoutParams(-1, -2))
     }
 }

@@ -13,6 +13,31 @@ class Prefs(context: Context) {
         get() = sp.getString("language", "") ?: ""
         set(v) = sp.edit().putString("language", v.trim()).apply()
 
+    /** The user's languages, in order. Empty = use the phone's default language. */
+    var languages: List<String>
+        get() = sp.getString("languages", null)
+            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?: listOfNotNull(language.ifBlank { null })
+        set(v) = sp.edit().putString("languages", v.distinct().joinToString(",")).apply()
+
+    /** The language the keyboard is dictating in right now ("" = phone default). */
+    var activeLanguage: String
+        get() {
+            val list = languages
+            val saved = sp.getString("active_language", "") ?: ""
+            return if (saved in list) saved else list.firstOrNull() ?: ""
+        }
+        set(v) = sp.edit().putString("active_language", v).apply()
+
+    /** Switches to the next language in the list and returns it. */
+    fun cycleLanguage(): String {
+        val list = languages
+        if (list.size < 2) return activeLanguage
+        val next = list[(list.indexOf(activeLanguage) + 1) % list.size]
+        activeLanguage = next
+        return next
+    }
+
     var preferOffline: Boolean
         get() = sp.getBoolean("prefer_offline", true)
         set(v) = sp.edit().putBoolean("prefer_offline", v).apply()

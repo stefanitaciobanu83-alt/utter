@@ -2,9 +2,11 @@ package com.utter.voice
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -25,6 +27,8 @@ class Dictation(
         fun onPhrase(text: String)
         fun onLevel(rmsDb: Float)
         fun onError(message: String)
+        /** Something worth telling the user that doesn't stop dictation. */
+        fun onInfo(message: String)
         /** Called once after stop(), when the last phrase has been delivered. */
         fun onFinished()
     }
@@ -35,6 +39,10 @@ class Dictation(
     private var language = ""
     private var preferOffline = true
     private var finishPending = false
+    /** True when using Android's fully on-device recogniser (Android 12+). */
+    private var useOnDevice = false
+    /** language -> time the offline recogniser last failed for it (retry after 10 min). */
+    private val offlineMissing = mutableMapOf<String, Long>()
 
     val isListening get() = wantListening
 
@@ -50,6 +58,11 @@ class Dictation(
         }
         wantListening = true
         finishPending = false
+        val recentlyMissing = (offlineMissing[language] ?: 0L) > SystemClock.elapsedRealtime() - 10 * 60_000L
+        val wantOnDevice = preferOffline && !recentlyMissing && Build.VERSION.SDK_INT >= 31 &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        if (wantOnDevice != useOnDevice) release()
+        useOnDevice = wantOnDevice
         listener.onListeningChanged(true)
         startRecognizer()
     }
@@ -93,7 +106,12 @@ class Dictation(
     private fun startRecognizer() {
         main.removeCallbacksAndMessages(null)
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(context).also {
+            val r = if (useOnDevice && Build.VERSION.SDK_INT >= 31) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+            recognizer = r.also {
                 it.setRecognitionListener(callbacks)
             }
         }
@@ -147,6 +165,21 @@ class Dictation(
         }
 
         override fun onError(error: Int) {
+            // Offline pack for this language missing: quietly switch to the regular recogniser.
+            if (useOnDevice && wantListening && error in listOf(
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
+                    SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
+                    SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT,
+                )
+            ) {
+                useOnDevice = false
+                offlineMissing[language] = SystemClock.elapsedRealtime()
+                release()
+                listener.onInfo("Offline pack not downloaded for this language — using online recognition. Download it in Utter → Languages.")
+                restartSoon()
+                return
+            }
             when (error) {
                 // Silence / nothing understood: just keep listening.
                 SpeechRecognizer.ERROR_NO_MATCH,
@@ -181,7 +214,7 @@ class Dictation(
             "Network error. Download an offline speech pack in your phone's settings to dictate offline."
         SpeechRecognizer.ERROR_AUDIO -> "Microphone error."
         SpeechRecognizer.ERROR_SERVER -> "Speech service error. Try again."
-        12, 13 -> "This language isn't available offline. Download it in your phone's voice settings, or turn off 'Prefer offline'."
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "This language isn't available offline. Download it in your phone's voice settings, or turn off 'Prefer offline'."
         else -> "Speech recognition error ($error)."
     }
 }
