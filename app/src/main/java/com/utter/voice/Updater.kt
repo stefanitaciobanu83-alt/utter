@@ -25,7 +25,10 @@ object Updater {
 
     private const val BASE = "https://github.com/stefanitaciobanu83-alt/utter/releases/latest/download/"
     private const val VERSION_URL = BASE + "version.json"
-    private const val APK_URL = BASE + "Utter.apk"
+    const val APK_URL = BASE + "Utter.apk"
+
+    /** Set by the open screen to show install failures in full (instead of a short toast). */
+    var onInstallFailed: ((String) -> Unit)? = null
 
     data class Available(val versionCode: Long, val versionName: String)
 
@@ -132,10 +135,12 @@ object Updater {
 
     private fun install(context: Context, apk: File) {
         val installer = context.packageManager.packageInstaller
+        // Always use the normal "Update this app?" confirmation; silent self-updates are
+        // refused on some phones (INSTALL_FAILED_ABORTED).
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             if (Build.VERSION.SDK_INT >= 31) {
-                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
             }
         }
         val sessionId = installer.createSession(params)
@@ -164,10 +169,15 @@ object Updater {
                 PackageInstaller.STATUS_SUCCESS -> Unit // The app restarts into the new version.
                 else -> {
                     val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "error $status"
-                    val hint = if (status == PackageInstaller.STATUS_FAILURE_CONFLICT ||
-                        status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
-                    ) " — uninstall Utter once and install it from the website" else ""
-                    Toast.makeText(context, "Update failed: $msg$hint", Toast.LENGTH_LONG).show()
+                    val text = when (status) {
+                        PackageInstaller.STATUS_FAILURE_ABORTED -> "Install was cancelled or blocked ($msg)"
+                        PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                            "$msg — uninstall Utter once and install it from the website"
+                        else -> msg
+                    }
+                    val screen = onInstallFailed
+                    if (screen != null) screen(text)
+                    else Toast.makeText(context, "Update failed: $text", Toast.LENGTH_LONG).show()
                 }
             }
         }

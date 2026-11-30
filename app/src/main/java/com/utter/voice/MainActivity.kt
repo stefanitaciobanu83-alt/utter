@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private var update: Updater.Available? = null
     private var updateStatus: String? = null
     private var updateBusy = false
+    private var updateFailed = false
 
     // Languages tab state
     private var langStatus: LanguageSupport.Status? = null
@@ -115,6 +116,12 @@ class MainActivity : Activity() {
 
         showTab(intent?.getIntExtra(EXTRA_TAB, TAB_HOME) ?: TAB_HOME)
         checkForUpdate(quiet = true)
+        Updater.onInstallFailed = { msg ->
+            updateBusy = false
+            updateFailed = true
+            updateStatus = "Update failed: $msg"
+            if (!isFinishing) render()
+        }
     }
 
     /** If the app crashed last time, show the error (with a copy button) instead of the normal screen. */
@@ -270,6 +277,7 @@ class MainActivity : Activity() {
             row(c, "Update available", updateStatus ?: "Version ${u.versionName} is ready to install",
                 leading = badge("↑", accent))
             if (!updateBusy) primaryButton(c, "Update now") { startUpdate() }
+            if (updateFailed) secondaryButton(c, "Download in browser instead") { openUpdateInBrowser() }
         }
 
         val mic = hasMic()
@@ -549,6 +557,7 @@ class MainActivity : Activity() {
         if (!updateBusy) {
             if (update != null) primaryButton(upd, "Update now") { startUpdate() }
             else secondaryButton(upd, "Check for updates") { checkForUpdate(quiet = false) }
+            if (updateFailed) secondaryButton(upd, "Download in browser instead") { openUpdateInBrowser() }
         }
 
         val about = card()
@@ -628,6 +637,16 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openUpdateInBrowser() {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Updater.APK_URL)))
+        toast("When it finishes downloading, tap Utter.apk and choose Update")
+    }
+
+    override fun onDestroy() {
+        if (!crashMode && Updater.onInstallFailed != null) Updater.onInstallFailed = null
+        super.onDestroy()
+    }
+
     private fun startUpdate() {
         if (!Updater.canInstall(this)) {
             AlertDialog.Builder(this)
@@ -653,6 +672,7 @@ class MainActivity : Activity() {
             },
             onError = { msg ->
                 updateBusy = false
+                updateFailed = true
                 updateStatus = "Update failed: $msg"
                 if (!isFinishing) render()
             })
