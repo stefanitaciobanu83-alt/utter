@@ -71,29 +71,87 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
 
     // ------------------------------------------------------------------ UI
 
+    // ---- Layout modes: the voice panel, a letter keyboard, and numbers/symbols.
+    private enum class Mode { VOICE, LETTERS, SYMBOLS }
+    private enum class Shift { OFF, ONCE, LOCK }
+
+    private var mode = Mode.VOICE
+    private var shift = Shift.OFF
+    private var lastShiftTap = 0L
+    private var lastSpaceTap = 0L
+    private var panels: FrameLayout? = null
+    private var altBar: LinearLayout? = null
+    private val letterKeys = mutableListOf<Pair<TextView, Char>>()
+    private var shiftKey: TextView? = null
+
+    private val ALTERNATES = mapOf(
+        'a' to "ăâàáä", 'i' to "îíìï", 's' to "șśß", 't' to "ț", 'e' to "éèêë€",
+        'o' to "öóòô", 'u' to "üúùû", 'c' to "çć", 'n' to "ñ", 'z' to "žź", 'l' to "ł",
+    )
+
     override fun onCreateInputView(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
-            setPadding(dp(6), dp(6), dp(6), dp(8))
+            setPadding(dp(6), dp(4), dp(6), dp(8))
         }
 
+        // Top strip: status / live text, or accent choices after a long-press.
+        val strip = FrameLayout(this)
         preview = TextView(this).apply {
             setTextColor(muted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.START
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(4), dp(12), dp(6))
-            minHeight = dp(44)
+            setPadding(dp(12), dp(2), dp(12), dp(4))
         }
-        root.addView(preview, LinearLayout.LayoutParams(-1, -2))
+        strip.addView(preview, FrameLayout.LayoutParams(-1, -1))
+        altBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setBackgroundColor(bg)
+        }
+        strip.addView(altBar, FrameLayout.LayoutParams(-1, -1))
+        root.addView(strip, LinearLayout.LayoutParams(-1, dp(44)))
 
+        panels = FrameLayout(this)
+        root.addView(panels, LinearLayout.LayoutParams(-1, -2))
+        showMode(mode)
+        return root
+    }
+
+    private fun showMode(m: Mode) {
+        mode = m
+        hideAlternates()
+        val container = panels ?: return
+        container.removeAllViews()
+        letterKeys.clear()
+        shiftKey = null
+        container.addView(when (m) {
+            Mode.VOICE -> buildVoicePanel()
+            Mode.LETTERS -> buildLetterPanel()
+            Mode.SYMBOLS -> buildSymbolPanel()
+        })
+        if (m == Mode.LETTERS) updateAutoShift()
+        if (m == Mode.VOICE) {
+            mic?.setListening(dictation.isListening)
+            if (!dictation.isListening) showIdle()
+        } else if (!dictation.isListening) {
+            showMessage("Hold a, i, s, t for ă â î ș ț  ·  🎤 to talk")
+        }
+    }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun rowOf() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+
+    private fun buildVoicePanel(): View {
+        val col = column()
         // Row 1:  globe   ,   [ MIC ]   .   backspace
-        val row1 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val row1 = rowOf()
         row1.addView(key("🌐", "Switch keyboard") { switchKeyboard() }, weight(1f, dp(56)))
         row1.addView(key(",", "Comma") { type(",") }, weight(1f, dp(56)))
-
         mic = MicView(this).apply {
             contentDescription = "Dictate"
             setOnTouchListener { v, e -> onMicTouch(v, e) }
@@ -102,25 +160,183 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
             addView(mic, FrameLayout.LayoutParams(dp(96), dp(96), Gravity.CENTER))
         }
         row1.addView(micFrame, weight(2f, dp(112)))
-
         row1.addView(key(".", "Period") { type(".") }, weight(1f, dp(56)))
         row1.addView(repeatKey("⌫", "Backspace") { backspace() }, weight(1f, dp(56)))
-        root.addView(row1, LinearLayout.LayoutParams(-1, -2))
+        col.addView(row1, LinearLayout.LayoutParams(-1, -2))
 
-        // Row 2:  settings   [ space ]   ?   enter
-        val row2 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        // Row 2:  settings  ABC  language  [ space ]  ?  enter
+        val row2 = rowOf()
         row2.addView(key("⚙", "Utter settings") { openSettings() }, weight(1f, dp(48)))
+        row2.addView(key("ABC", "Letter keyboard") { showMode(Mode.LETTERS) }, weight(1.3f, dp(48)))
         langKey = key(langLabel(), "Switch dictation language") { cycleLanguage() }.apply {
             setOnLongClickListener { openSettings(MainActivity.TAB_LANGUAGES); true }
         }
         row2.addView(langKey, weight(1f, dp(48)))
-        row2.addView(key("space", "Space") { type(" ") }, weight(3f, dp(48)))
+        row2.addView(key("space", "Space") { type(" ") }, weight(2.6f, dp(48)))
         row2.addView(key("?", "Question mark") { type("?") }, weight(1f, dp(48)))
-        row2.addView(key("⏎", "Enter") { enter() }, weight(1.5f, dp(48)))
-        root.addView(row2, LinearLayout.LayoutParams(-1, -2))
+        row2.addView(key("⏎", "Enter") { enter() }, weight(1.3f, dp(48)))
+        col.addView(row2, LinearLayout.LayoutParams(-1, -2))
+        return col
+    }
 
-        showIdle()
-        return root
+    private val keyH get() = dp(46)
+
+    private fun letterKey(c: Char): TextView {
+        val k = key(c.toString(), c.toString()) { typeLetter(c) }
+        k.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+        k.typeface = Typeface.DEFAULT
+        ALTERNATES[c]?.let { alts ->
+            k.setOnLongClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                showAlternates(alts)
+                true
+            }
+        }
+        letterKeys += k to c
+        return k
+    }
+
+    private fun spacer(w: Float) = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(0, keyH, w)
+    }
+
+    private fun buildLetterPanel(): View {
+        val col = column()
+        val r1 = rowOf(); "qwertyuiop".forEach { r1.addView(letterKey(it), weight(1f, keyH)) }
+        val r2 = rowOf(); r2.addView(spacer(0.5f))
+        "asdfghjkl".forEach { r2.addView(letterKey(it), weight(1f, keyH)) }
+        r2.addView(spacer(0.5f))
+        val r3 = rowOf()
+        shiftKey = key("⇧", "Shift") { onShift() }
+        r3.addView(shiftKey, weight(1.5f, keyH))
+        "zxcvbnm".forEach { r3.addView(letterKey(it), weight(1f, keyH)) }
+        r3.addView(repeatKey("⌫", "Backspace") { backspace(); updateAutoShift() }, weight(1.5f, keyH))
+        col.addView(r1); col.addView(r2); col.addView(r3)
+        col.addView(bottomRow(switchLabel = "?123") { showMode(Mode.SYMBOLS) })
+        return col
+    }
+
+    private fun buildSymbolPanel(): View {
+        val col = column()
+        val r1 = rowOf(); "1234567890".forEach { ch -> r1.addView(symKey(ch.toString()), weight(1f, keyH)) }
+        val r2 = rowOf(); listOf("@", "#", "€", "£", "%", "&", "-", "+", "(", ")").forEach { r2.addView(symKey(it), weight(1f, keyH)) }
+        val r3 = rowOf()
+        listOf("_", "/", "*", "\"", "'", ":", ";", "!", "?").forEach { r3.addView(symKey(it), weight(1f, keyH)) }
+        r3.addView(repeatKey("⌫", "Backspace") { backspace() }, weight(1.5f, keyH))
+        col.addView(r1); col.addView(r2); col.addView(r3)
+        col.addView(bottomRow(switchLabel = "ABC") { showMode(Mode.LETTERS) })
+        return col
+    }
+
+    private fun symKey(s: String) = key(s, s) { type(s) }.apply { typeface = Typeface.DEFAULT }
+
+    /** ?123/ABC · mic · , · space · . · enter */
+    private fun bottomRow(switchLabel: String, onSwitch: () -> Unit): View {
+        val r = rowOf()
+        r.addView(key(switchLabel, if (switchLabel == "ABC") "Letters" else "Numbers and symbols") { onSwitch() },
+            weight(1.5f, keyH))
+        r.addView(key("🎤", "Back to voice") {
+            showMode(Mode.VOICE)
+            if (hasMicPermission() && !dictation.isListening) startDictation()
+        }.apply { setOnLongClickListener { showMode(Mode.VOICE); true } }, weight(1.2f, keyH))
+        r.addView(key(",", "Comma") { type(","); updateAutoShift() }, weight(1f, keyH))
+        r.addView(key("space", "Space") { typeSpace() }, weight(4f, keyH))
+        r.addView(key(".", "Period") { type("."); updateAutoShift() }, weight(1f, keyH))
+        r.addView(key("⏎", "Enter") { enter(); updateAutoShift() }, weight(1.5f, keyH))
+        return r
+    }
+
+    // ---- typing on the letter keyboard
+
+    private fun typeLetter(c: Char) {
+        hideAlternates()
+        val out = if (shift != Shift.OFF) c.uppercaseChar() else c
+        type(out.toString())
+        if (shift == Shift.ONCE) setShift(Shift.OFF)
+    }
+
+    private fun typeSpace() {
+        hideAlternates()
+        val now = SystemClock.uptimeMillis()
+        val before = textBeforeCursor()
+        // Double-tap space after a word = ". "
+        if (now - lastSpaceTap < 450 && before.length >= 2 && before.last() == ' ' &&
+            before[before.length - 2].isLetterOrDigit()
+        ) {
+            currentInputConnection?.deleteSurroundingText(1, 0)
+            type(". ")
+            lastSpaceTap = 0
+        } else {
+            type(" ")
+            lastSpaceTap = now
+        }
+        updateAutoShift()
+    }
+
+    private fun onShift() {
+        val now = SystemClock.uptimeMillis()
+        setShift(when {
+            shift == Shift.LOCK -> Shift.OFF
+            shift == Shift.ONCE && now - lastShiftTap < 400 -> Shift.LOCK
+            shift == Shift.OFF -> Shift.ONCE
+            else -> Shift.OFF
+        })
+        lastShiftTap = now
+    }
+
+    private fun setShift(s: Shift) {
+        shift = s
+        val upper = s != Shift.OFF
+        for ((k, c) in letterKeys) k.text = (if (upper) c.uppercaseChar() else c).toString()
+        shiftKey?.text = if (s == Shift.LOCK) "⇪" else "⇧"
+        shiftKey?.setTextColor(if (upper) 0xFF5B4BDB.toInt() else fg)
+    }
+
+    /** Capital letter automatically at the start of a sentence (if the text field wants it). */
+    private fun updateAutoShift() {
+        if (mode != Mode.LETTERS || shift == Shift.LOCK) return
+        val info = currentInputEditorInfo ?: return
+        val caps = currentInputConnection?.getCursorCapsMode(info.inputType) ?: 0
+        setShift(if (caps != 0) Shift.ONCE else Shift.OFF)
+    }
+
+    private fun showAlternates(alts: String) {
+        val bar = altBar ?: return
+        bar.removeAllViews()
+        val upper = shift != Shift.OFF
+        for (ch in alts) {
+            val label = (if (upper) ch.uppercaseChar() else ch).toString()
+            bar.addView(key(label, label) {
+                type(label)
+                if (shift == Shift.ONCE) setShift(Shift.OFF)
+                hideAlternates()
+            }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f) }, LinearLayout.LayoutParams(dp(52), dp(40)).apply {
+                setMargins(dp(4), dp(2), dp(4), dp(2))
+            })
+        }
+        bar.visibility = View.VISIBLE
+    }
+
+    private fun hideAlternates() {
+        altBar?.visibility = View.GONE
+    }
+
+    /** Which layout a text field should open with. */
+    private fun modeFor(info: EditorInfo?): Mode {
+        val type = info?.inputType ?: return Mode.VOICE
+        val cls = type and android.text.InputType.TYPE_MASK_CLASS
+        val variation = type and android.text.InputType.TYPE_MASK_VARIATION
+        return when {
+            cls == android.text.InputType.TYPE_CLASS_NUMBER ||
+                cls == android.text.InputType.TYPE_CLASS_PHONE ||
+                cls == android.text.InputType.TYPE_CLASS_DATETIME -> Mode.SYMBOLS
+            cls == android.text.InputType.TYPE_CLASS_TEXT && (
+                variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                    variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                    variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                ) -> Mode.LETTERS
+            else -> Mode.VOICE
+        }
     }
 
     private fun key(label: String, desc: String, onClick: () -> Unit): TextView =
@@ -195,10 +411,18 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        if (!restarting) {
+            setShift(Shift.OFF)
+            showMode(modeFor(info))
+        } else if (mode == Mode.LETTERS) {
+            updateAutoShift()
+        }
         mic?.setListening(dictation.isListening)
         langKey?.text = langLabel()
-        if (!dictation.isListening) showIdle()
-        if (!restarting && prefs.autoStart && hasMicPermission() && !dictation.isListening) startDictation()
+        if (mode == Mode.VOICE && !dictation.isListening) showIdle()
+        if (!restarting && mode == Mode.VOICE && prefs.autoStart && hasMicPermission() && !dictation.isListening) {
+            startDictation()
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {

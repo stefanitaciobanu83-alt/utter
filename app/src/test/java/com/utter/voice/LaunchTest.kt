@@ -28,8 +28,23 @@ class LaunchTest {
         for (tab in listOf("Languages", "Settings", "History", "Home")) clickTab(activity, tab)
     }
 
-    @Test fun createsKeyboard() {
+    private fun findByDesc(root: View, desc: String): View? {
+        if (root.contentDescription == desc) return root
+        if (root is android.view.ViewGroup) for (i in 0 until root.childCount) findByDesc(root.getChildAt(i), desc)?.let { return it }
+        return null
+    }
+
+    @Test fun createsKeyboardAndSwitchesLayouts() {
         val service = Robolectric.buildService(UtterKeyboard::class.java).create().get()
-        service.onCreateInputView()
+        val view = service.onCreateInputView()
+        val root = android.widget.FrameLayout(service).apply { addView(view) }
+        findByDesc(root, "Letter keyboard")!!.performClick()
+        findByDesc(root, "a")!!.performLongClick()       // accent strip
+        findByDesc(root, "Shift")!!.performClick()
+        findByDesc(root, "q")!!.performClick()
+        findByDesc(root, "Numbers and symbols")!!.performClick()
+        findByDesc(root, "Letters")!!.performClick()
+        findByDesc(root, "Back to voice")!!.performClick()
+        checkNotNull(findByDesc(root, "Dictate"))
     }
 }
