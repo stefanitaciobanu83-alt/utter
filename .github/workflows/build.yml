@@ -17,7 +17,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - name: Unit tests
-        run: ./gradlew --no-daemon testDebugUnitTest
+        run: ./gradlew --no-daemon testDebugUnitTest -Dorg.gradle.jvmargs=-Xmx3g
       - name: Build APK
         run: |
           ./gradlew --no-daemon assembleRelease

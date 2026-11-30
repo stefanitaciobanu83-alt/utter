@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var content: LinearLayout
     private lateinit var tabBar: LinearLayout
     private var tab = TAB_HOME
+    private var crashMode = false
 
     // Languages tab state
     private var langStatus: LanguageSupport.Status? = null
@@ -75,6 +76,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (showLastCrash()) return
         prefs = Prefs(this)
 
         window.statusBarColor = pageBg
@@ -116,19 +118,69 @@ class MainActivity : Activity() {
         showTab(intent?.getIntExtra(EXTRA_TAB, TAB_HOME) ?: TAB_HOME)
     }
 
+    /** If the app crashed last time, show the error (with a copy button) instead of the normal screen. */
+    private fun showLastCrash(): Boolean {
+        val file = UtterApp.crashFile(this)
+        if (!file.exists()) return false
+        val report = runCatching { file.readText() }.getOrDefault("")
+        file.delete()
+        if (report.isBlank()) return false
+        crashMode = true
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(40), dp(20), dp(20))
+            fitsSystemWindows = true
+        }
+        box.addView(TextView(this).apply {
+            text = "Sorry — Utter crashed last time"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        box.addView(TextView(this).apply {
+            text = "Tap Copy and paste this into your chat with Claude so it can be fixed."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setPadding(0, dp(8), 0, dp(12))
+        })
+        box.addView(android.widget.Button(this).apply {
+            text = "Copy error details"
+            setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Utter crash", report))
+                Toast.makeText(this@MainActivity, "Copied", Toast.LENGTH_SHORT).show()
+            }
+        })
+        box.addView(android.widget.Button(this).apply {
+            text = "Continue to the app"
+            setOnClickListener { recreate() }
+        })
+        box.addView(ScrollView(this).apply {
+            addView(TextView(this@MainActivity).apply {
+                text = report
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextIsSelectable(true)
+                typeface = Typeface.MONOSPACE
+            })
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(box)
+        return true
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (crashMode) return
         if (intent.hasExtra(EXTRA_TAB)) showTab(intent.getIntExtra(EXTRA_TAB, TAB_HOME))
     }
 
     override fun onResume() {
         super.onResume()
+        if (crashMode) return
         if (tab == TAB_LANGUAGES) loadLanguageStatus()
         render()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (crashMode) return
         // The keyboard picker is a dialog; refresh setup once it closes.
         if (hasFocus && tab == TAB_HOME) render()
     }
