@@ -1,0 +1,96 @@
+package com.utter.voice
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+
+/** All user settings, stored locally on the phone. */
+class Prefs(context: Context) {
+    private val sp: SharedPreferences =
+        context.applicationContext.getSharedPreferences("utter", Context.MODE_PRIVATE)
+
+    var language: String
+        get() = sp.getString("language", "") ?: ""
+        set(v) = sp.edit().putString("language", v.trim()).apply()
+
+    var preferOffline: Boolean
+        get() = sp.getBoolean("prefer_offline", true)
+        set(v) = sp.edit().putBoolean("prefer_offline", v).apply()
+
+    var autoStart: Boolean
+        get() = sp.getBoolean("auto_start", false)
+        set(v) = sp.edit().putBoolean("auto_start", v).apply()
+
+    var removeFillers: Boolean
+        get() = sp.getBoolean("remove_fillers", true)
+        set(v) = sp.edit().putBoolean("remove_fillers", v).apply()
+
+    var spokenPunctuation: Boolean
+        get() = sp.getBoolean("spoken_punct", true)
+        set(v) = sp.edit().putBoolean("spoken_punct", v).apply()
+
+    var autoCapitalize: Boolean
+        get() = sp.getBoolean("auto_cap", true)
+        set(v) = sp.edit().putBoolean("auto_cap", v).apply()
+
+    var removeRepeats: Boolean
+        get() = sp.getBoolean("remove_repeats", true)
+        set(v) = sp.edit().putBoolean("remove_repeats", v).apply()
+
+    var dictionary: String
+        get() = sp.getString("dictionary", DEFAULT_DICTIONARY) ?: ""
+        set(v) = sp.edit().putString("dictionary", v).apply()
+
+    var aiEnabled: Boolean
+        get() = sp.getBoolean("ai_enabled", false)
+        set(v) = sp.edit().putBoolean("ai_enabled", v).apply()
+
+    var aiBaseUrl: String
+        get() = sp.getString("ai_base_url", "https://api.groq.com/openai/v1") ?: ""
+        set(v) = sp.edit().putString("ai_base_url", v.trim().trimEnd('/')).apply()
+
+    var aiKey: String
+        get() = sp.getString("ai_key", "") ?: ""
+        set(v) = sp.edit().putString("ai_key", v.trim()).apply()
+
+    var aiModel: String
+        get() = sp.getString("ai_model", "llama-3.1-8b-instant") ?: ""
+        set(v) = sp.edit().putString("ai_model", v.trim()).apply()
+
+    var aiStyle: String
+        get() = sp.getString("ai_style", "") ?: ""
+        set(v) = sp.edit().putString("ai_style", v).apply()
+
+    fun cleanerOptions() = TextCleaner.Options(
+        removeFillers = removeFillers,
+        spokenPunctuation = spokenPunctuation,
+        autoCapitalize = autoCapitalize,
+        removeRepeats = removeRepeats,
+        replacements = TextCleaner.parseDictionary(dictionary),
+    )
+
+    // ---- history (last 50 dictations, newest first) ----
+
+    fun history(): List<String> {
+        val arr = runCatching { JSONArray(sp.getString("history", "[]")) }.getOrElse { JSONArray() }
+        return (0 until arr.length()).map { arr.getString(it) }
+    }
+
+    fun addHistory(text: String) {
+        if (text.isBlank()) return
+        val list = listOf(text.trim()) + history()
+        val arr = JSONArray()
+        list.take(50).forEach { arr.put(it) }
+        sp.edit().putString("history", arr.toString()).apply()
+    }
+
+    fun clearHistory() = sp.edit().remove("history").apply()
+
+    companion object {
+        const val DEFAULT_DICTIONARY = """# One entry per line:  what you say = what gets typed
+# Use \n for a line break. Lines starting with # are ignored.
+gonna = going to
+wanna = want to
+"""
+    }
+}

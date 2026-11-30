@@ -1,0 +1,458 @@
+package com.utter.voice
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * The voice keyboard: a big mic button plus the few keys you need around dictation.
+ * Tap the mic to start/stop, or hold it down to talk and release to finish.
+ */
+class UtterKeyboard : InputMethodService(), Dictation.Listener {
+
+    private lateinit var prefs: Prefs
+    private lateinit var dictation: Dictation
+    private val main = Handler(Looper.getMainLooper())
+
+    private var preview: TextView? = null
+    private var mic: MicView? = null
+
+    /** Raw phrases collected this session (used by AI polish mode). */
+    private val sessionPhrases = mutableListOf<String>()
+    /** Text inserted this session (for history). */
+    private val sessionInserted = StringBuilder()
+    /** The last chunk we typed, so "scratch that" can remove it. */
+    private var lastInserted = ""
+    private var aiThisSession = false
+
+    private var pressStartedListening = false
+    private var pressStart = 0L
+
+    private val dark get() =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private val bg get() = if (dark) 0xFF1C1B22.toInt() else 0xFFECEAF4.toInt()
+    private val keyBg get() = if (dark) 0xFF2E2C38.toInt() else 0xFFFFFFFF.toInt()
+    private val fg get() = if (dark) 0xFFECEAF4.toInt() else 0xFF1C1B22.toInt()
+    private val muted get() = if (dark) 0xFF9E9AAE.toInt() else 0xFF6B6780.toInt()
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        dictation = Dictation(this, this)
+    }
+
+    override fun onDestroy() {
+        dictation.cancel()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ UI
+
+    override fun onCreateInputView(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+            setPadding(dp(6), dp(6), dp(6), dp(8))
+        }
+
+        preview = TextView(this).apply {
+            setTextColor(muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.START
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(4), dp(12), dp(6))
+            minHeight = dp(44)
+        }
+        root.addView(preview, LinearLayout.LayoutParams(-1, -2))
+
+        // Row 1:  globe   ,   [ MIC ]   .   backspace
+        val row1 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row1.addView(key("🌐", "Switch keyboard") { switchKeyboard() }, weight(1f, dp(56)))
+        row1.addView(key(",", "Comma") { type(",") }, weight(1f, dp(56)))
+
+        mic = MicView(this).apply {
+            contentDescription = "Dictate"
+            setOnTouchListener { v, e -> onMicTouch(v, e) }
+        }
+        val micFrame = FrameLayout(this).apply {
+            addView(mic, FrameLayout.LayoutParams(dp(96), dp(96), Gravity.CENTER))
+        }
+        row1.addView(micFrame, weight(2f, dp(112)))
+
+        row1.addView(key(".", "Period") { type(".") }, weight(1f, dp(56)))
+        row1.addView(repeatKey("⌫", "Backspace") { backspace() }, weight(1f, dp(56)))
+        root.addView(row1, LinearLayout.LayoutParams(-1, -2))
+
+        // Row 2:  settings   [ space ]   ?   enter
+        val row2 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row2.addView(key("⚙", "Utter settings") { openSettings() }, weight(1f, dp(48)))
+        row2.addView(key("?", "Question mark") { type("?") }, weight(1f, dp(48)))
+        row2.addView(key("space", "Space") { type(" ") }, weight(4f, dp(48)))
+        row2.addView(key("⏎", "Enter") { enter() }, weight(1.5f, dp(48)))
+        root.addView(row2, LinearLayout.LayoutParams(-1, -2))
+
+        showIdle()
+        return root
+    }
+
+    private fun key(label: String, desc: String, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            contentDescription = desc
+            gravity = Gravity.CENTER
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (label.length > 2) 15f else 20f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(keyBg); cornerRadius = dp(10).toFloat()
+            }
+            isClickable = true
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            }
+        }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun repeatKey(label: String, desc: String, action: () -> Unit): TextView {
+        val view = key(label, desc) {}
+        val repeater = object : Runnable {
+            override fun run() {
+                action()
+                main.postDelayed(this, 60)
+            }
+        }
+        view.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    action()
+                    main.postDelayed(repeater, 450)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    main.removeCallbacks(repeater)
+                }
+            }
+            true
+        }
+        return view
+    }
+
+    private fun weight(w: Float, height: Int) =
+        LinearLayout.LayoutParams(0, height, w).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+
+    private fun dp(v: Int) = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics
+    ).toInt()
+
+    private fun showIdle() {
+        preview?.setTextColor(muted)
+        preview?.text = when {
+            !hasMicPermission() -> "Tap the mic to allow microphone access"
+            else -> "Tap to talk  ·  hold to talk, release to finish"
+        }
+    }
+
+    private fun showMessage(text: String, error: Boolean = false) {
+        preview?.setTextColor(if (error) 0xFFE5484D.toInt() else muted)
+        preview?.text = text
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    /** Never take over the whole screen in landscape; the keyboard is small. */
+    override fun onEvaluateFullscreenMode() = false
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        mic?.setListening(dictation.isListening)
+        if (!dictation.isListening) showIdle()
+        if (!restarting && prefs.autoStart && hasMicPermission() && !dictation.isListening) startDictation()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        if (dictation.isListening) dictation.stop()
+        super.onFinishInputView(finishingInput)
+    }
+
+    // ------------------------------------------------------------------ mic
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun onMicTouch(v: View, e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                if (!hasMicPermission()) {
+                    openSettings()
+                    return true
+                }
+                pressStart = SystemClock.uptimeMillis()
+                if (dictation.isListening) {
+                    pressStartedListening = false
+                    dictation.stop()
+                } else {
+                    pressStartedListening = true
+                    startDictation()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                // Held for a while = push-to-talk, so releasing finishes.
+                val held = SystemClock.uptimeMillis() - pressStart
+                if (pressStartedListening && held > 600 && dictation.isListening) dictation.stop()
+                pressStartedListening = false
+                if (e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+            }
+        }
+        return true
+    }
+
+    private fun startDictation() {
+        flushPendingAi()
+        sessionPhrases.clear()
+        sessionInserted.setLength(0)
+        aiThisSession = prefs.aiEnabled && prefs.aiBaseUrl.isNotBlank()
+        dictation.start(prefs.language, prefs.preferOffline)
+    }
+
+    private fun hasMicPermission() =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    // ------------------------------------------------------------------ Dictation.Listener
+
+    override fun onListeningChanged(listening: Boolean) {
+        mic?.setListening(listening)
+        if (listening) showMessage("Listening…")
+        else if (!aiThisSession || sessionPhrases.isEmpty()) showIdle()
+    }
+
+    override fun onPartial(text: String) {
+        val soFar = if (aiThisSession) (sessionPhrases + text).joinToString(" ") else text
+        preview?.setTextColor(fg)
+        preview?.text = soFar
+    }
+
+    override fun onLevel(rmsDb: Float) {
+        mic?.setLevel(rmsDb)
+    }
+
+    override fun onPhrase(text: String) {
+        if (TextCleaner.isScratchCommand(text)) {
+            if (aiThisSession && sessionPhrases.isNotEmpty()) {
+                sessionPhrases.removeAt(sessionPhrases.lastIndex)
+                preview?.text = sessionPhrases.joinToString(" ").ifEmpty { "Removed." }
+            } else {
+                deleteLastInserted()
+            }
+            return
+        }
+        if (aiThisSession) {
+            sessionPhrases += text
+            preview?.setTextColor(fg)
+            preview?.text = sessionPhrases.joinToString(" ")
+            return
+        }
+        insertCleaned(text)
+        if (dictation.isListening) showMessage("Listening…")
+    }
+
+    override fun onFinished() {
+        if (aiThisSession && sessionPhrases.isNotEmpty()) {
+            polishAndInsert()
+        } else {
+            saveHistory()
+        }
+    }
+
+    override fun onError(message: String) {
+        showMessage(message, error = true)
+        flushPendingAi()
+    }
+
+    // ------------------------------------------------------------------ inserting text
+
+    private fun textBeforeCursor(): CharSequence =
+        currentInputConnection?.getTextBeforeCursor(200, 0) ?: ""
+
+    private fun insertCleaned(raw: String) {
+        val text = TextCleaner.clean(raw, textBeforeCursor(), prefs.cleanerOptions())
+        insertFinal(text)
+    }
+
+    private fun insertFinal(text: String) {
+        if (text.isEmpty()) return
+        val ic = currentInputConnection ?: return
+        ic.commitText(text, 1)
+        lastInserted = text
+        sessionInserted.append(text)
+    }
+
+    private fun deleteLastInserted() {
+        val ic = currentInputConnection ?: return
+        if (lastInserted.isEmpty()) return
+        val before = ic.getTextBeforeCursor(lastInserted.length, 0)?.toString()
+        if (before == lastInserted) {
+            ic.deleteSurroundingText(lastInserted.length, 0)
+            if (sessionInserted.endsWith(lastInserted)) {
+                sessionInserted.setLength(sessionInserted.length - lastInserted.length)
+            }
+            showMessage("Removed: ${lastInserted.trim()}")
+        }
+        lastInserted = ""
+    }
+
+    private fun polishAndInsert() {
+        val phrases = sessionPhrases.toList()
+        sessionPhrases.clear()
+        // Local cleanup first (dictionary, spoken punctuation), then the AI pass.
+        val local = TextCleaner.clean(phrases.joinToString(" "), null, prefs.cleanerOptions())
+        if (local.isBlank()) { showIdle(); return }
+        if (prefs.aiKey.isBlank() && prefs.aiBaseUrl.contains("groq.com")) {
+            insertFinal(TextCleaner.fitToContext(local, textBeforeCursor()))
+            saveHistory()
+            showMessage("AI polish is on but no API key is set — inserted without AI.", error = true)
+            return
+        }
+        showMessage("✨ Polishing…")
+        val app = currentInputEditorInfo?.packageName
+        AiPolisher.polish(local, prefs, app) { result ->
+            val text = result.getOrNull() ?: local
+            insertFinal(TextCleaner.fitToContext(text, textBeforeCursor()))
+            saveHistory()
+            if (result.isFailure) {
+                showMessage("AI polish failed (${result.exceptionOrNull()?.message?.take(80)}). Inserted without AI.", true)
+            } else showIdle()
+        }
+    }
+
+    /** If a new session starts before the last AI session finished, don't lose its words. */
+    private fun flushPendingAi() {
+        if (sessionPhrases.isEmpty()) return
+        val local = TextCleaner.clean(sessionPhrases.joinToString(" "), null, prefs.cleanerOptions())
+        sessionPhrases.clear()
+        insertFinal(TextCleaner.fitToContext(local, textBeforeCursor()))
+        saveHistory()
+    }
+
+    private fun saveHistory() {
+        if (sessionInserted.isNotBlank()) prefs.addHistory(sessionInserted.toString())
+        sessionInserted.setLength(0)
+    }
+
+    // ------------------------------------------------------------------ keys
+
+    private fun type(s: String) {
+        currentInputConnection?.commitText(s, 1)
+        lastInserted = ""
+    }
+
+    private fun backspace() {
+        val ic = currentInputConnection ?: return
+        lastInserted = ""
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) ic.commitText("", 1)
+        else {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+        }
+    }
+
+    private fun enter() {
+        val ic = currentInputConnection ?: return
+        val info = currentInputEditorInfo
+        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        val noAction = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val multiLine = ((info?.inputType ?: 0) and android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        if (!noAction && !multiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            ic.performEditorAction(action)
+        } else {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        }
+        lastInserted = ""
+    }
+
+    private fun switchKeyboard() {
+        if (dictation.isListening) dictation.stop()
+        if (!switchToNextInputMethod(false)) {
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+        }
+    }
+
+    private fun openSettings() {
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+/** Round mic button that glows and pulses with your voice while listening. */
+class MicView(context: android.content.Context) : View(context) {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private var listening = false
+    private var level = 0f
+
+    fun setListening(on: Boolean) {
+        listening = on
+        if (!on) level = 0f
+        invalidate()
+    }
+
+    fun setLevel(rmsDb: Float) {
+        // rmsDb is roughly -2..10; map to 0..1 and smooth.
+        val target = ((rmsDb + 2f) / 12f).coerceIn(0f, 1f)
+        level = level * 0.6f + target * 0.4f
+        if (listening) invalidate()
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = minOf(width, height) / 2f * 0.78f
+
+        if (listening) {
+            paint.style = android.graphics.Paint.Style.FILL
+            paint.color = Color.argb(70, 229, 72, 77)
+            canvas.drawCircle(cx, cy, r * (1f + 0.28f * level), paint)
+        }
+        paint.style = android.graphics.Paint.Style.FILL
+        paint.color = if (listening) 0xFFE5484D.toInt() else 0xFF5B4BDB.toInt()
+        canvas.drawCircle(cx, cy, r, paint)
+
+        // Mic glyph.
+        paint.color = Color.WHITE
+        val w = r * 0.36f
+        val h = r * 0.72f
+        val top = cy - h * 0.62f
+        canvas.drawRoundRect(cx - w / 2, top, cx + w / 2, top + h * 0.78f, w / 2, w / 2, paint)
+        paint.style = android.graphics.Paint.Style.STROKE
+        paint.strokeWidth = r * 0.08f
+        paint.strokeCap = android.graphics.Paint.Cap.ROUND
+        val arcR = w * 0.95f
+        val arcCy = top + h * 0.45f
+        canvas.drawArc(cx - arcR, arcCy - arcR, cx + arcR, arcCy + arcR, 20f, 140f, false, paint)
+        canvas.drawLine(cx, arcCy + arcR, cx, arcCy + arcR + h * 0.18f, paint)
+    }
+}

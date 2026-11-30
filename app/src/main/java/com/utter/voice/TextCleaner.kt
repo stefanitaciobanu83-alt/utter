@@ -1,0 +1,170 @@
+package com.utter.voice
+
+/**
+ * Turns raw speech-recognition output into clean, ready-to-insert text.
+ *
+ * Pure Kotlin (no Android imports) so it can be unit-tested on the JVM.
+ */
+object TextCleaner {
+
+    data class Options(
+        val removeFillers: Boolean = true,
+        val spokenPunctuation: Boolean = true,
+        val autoCapitalize: Boolean = true,
+        val removeRepeats: Boolean = true,
+        /** Lower-cased spoken phrase -> replacement text. */
+        val replacements: Map<String, String> = emptyMap(),
+    )
+
+    private val SCRATCH = Regex("""^\s*(scratch that|delete that|undo that)\s*[.!]?\s*$""", RegexOption.IGNORE_CASE)
+
+    // Ordered longest-first so "new paragraph" wins over "new line" etc.
+    private val SPOKEN = listOf(
+        "new paragraph" to "\n\n",
+        "next paragraph" to "\n\n",
+        "new line" to "\n",
+        "next line" to "\n",
+        "question mark" to "?",
+        "exclamation mark" to "!",
+        "exclamation point" to "!",
+        "full stop" to ".",
+        "period" to ".",
+        "comma" to ",",
+        "semicolon" to ";",
+        "colon" to ":",
+        "open bracket" to "(",
+        "close bracket" to ")",
+        "open paren" to "(",
+        "close paren" to ")",
+        "smiley face" to ":)",
+    )
+
+    private val FILLERS = Regex(
+        """(?i)(?:,\s*)?(?<![\p{L}'])(?:u+m+|u+h+m*|e+r+m+|e+r+|a+h+|h+m+|m+h*m+)(?![\p{L}'])(?:\s*,)?"""
+    )
+    private val REPEATS = Regex("""(?i)\b([\p{L}']+)(?:\s+\1\b)+""")
+    private val LONE_I = Regex("""(?<![\p{L}'])i(?=$|[\s,.!?;:'])""")
+
+    fun isScratchCommand(raw: String): Boolean = SCRATCH.matches(raw)
+
+    /**
+     * @param raw    text from the recognizer
+     * @param before text immediately before the cursor (for spacing and capitalisation)
+     * @return text to insert, including any leading space; empty if nothing to insert
+     */
+    fun clean(raw: String, before: CharSequence?, opts: Options = Options()): String {
+        var t = " " + raw.trim() + " "
+        if (t.isBlank()) return ""
+
+        // Dictionary replacements become placeholders so later steps don't alter them.
+        val protectedValues = mutableListOf<String>()
+        if (opts.replacements.isNotEmpty()) {
+            for ((from, to) in opts.replacements.entries.sortedByDescending { it.key.length }) {
+                if (from.isBlank()) continue
+                val re = Regex("(?i)(?<![\\p{L}\\p{N}])" + Regex.escape(from.trim()) + "(?![\\p{L}\\p{N}])")
+                t = re.replace(t) {
+                    protectedValues += to
+                    "\u0001${protectedValues.size - 1}\u0001"
+                }
+            }
+        }
+
+        if (opts.spokenPunctuation) {
+            for ((phrase, sym) in SPOKEN) {
+                val re = Regex("(?i)(?<![\\p{L}])" + Regex.escape(phrase) + "(?![\\p{L}])")
+                t = re.replace(t) { "\u0000" + sym + "\u0000" }
+            }
+        }
+
+        if (opts.removeFillers) {
+            // Run twice to catch back-to-back fillers like "um uh".
+            repeat(2) { t = FILLERS.replace(t, " ") }
+        }
+
+        if (opts.removeRepeats) {
+            t = REPEATS.replace(t) { it.groupValues[1] }
+        }
+
+        t = normalizeSpacing(t)
+        if (t.isEmpty()) return ""
+
+        if (opts.autoCapitalize) t = capitalize(t, before)
+
+        if (protectedValues.isNotEmpty()) {
+            t = Regex("\u0001(\\d+)\u0001").replace(t) { protectedValues[it.groupValues[1].toInt()] }
+        }
+
+        return withLeadingSpace(t, before)
+    }
+
+    private fun normalizeSpacing(input: String): String {
+        var t = input.replace("\u0000", " ")
+        t = t.replace(Regex("[ \\t]+"), " ")
+        // No spaces around newlines.
+        t = t.replace(Regex(" *\n *"), "\n")
+        // No space before closing punctuation.
+        t = t.replace(Regex(" +([.,!?;:)])"), "$1")
+        // No space after opening bracket.
+        t = t.replace(Regex("\\( +"), "(")
+        // Collapse duplicate punctuation the recognizer may already have added ("hello.." / ",.").
+        t = t.replace(Regex("[,;:]+([.!?])"), "$1")
+        t = t.replace(Regex("([.!?,;:])\\1+"), "$1")
+        // Space after punctuation when followed by a letter/number.
+        t = t.replace(Regex("([.,!?;:])(?=[\\p{L}\\p{N}(])"), "$1 ")
+        return t.trim(' ')
+    }
+
+    private fun capitalize(input: String, before: CharSequence?): String {
+        val sb = StringBuilder(LONE_I.replace(input, "I"))
+        var startOfSentence = isSentenceStart(before)
+        for (i in sb.indices) {
+            val c = sb[i]
+            when {
+                c.isLetter() -> {
+                    if (startOfSentence) sb.setCharAt(i, c.uppercaseChar())
+                    startOfSentence = false
+                }
+                c == '.' || c == '!' || c == '?' || c == '\n' -> startOfSentence = true
+                c.isDigit() -> startOfSentence = false
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun isSentenceStart(before: CharSequence?): Boolean {
+        if (before == null) return true
+        val trimmed = before.trimEnd(' ', '\t')
+        if (trimmed.isEmpty()) return true
+        val last = trimmed.last()
+        return last == '.' || last == '!' || last == '?' || last == '\n'
+    }
+
+    private fun withLeadingSpace(t: String, before: CharSequence?): String {
+        if (before.isNullOrEmpty()) return t
+        val last = before.last()
+        if (last.isWhitespace() || last == '(') return t
+        val first = t.first()
+        if (first in ".,!?;:)\n") return t
+        return " $t"
+    }
+
+    /** Fits already-finished text (e.g. from AI polish) to the text before the cursor. */
+    fun fitToContext(text: String, before: CharSequence?): String {
+        val t = text.trim()
+        if (t.isEmpty()) return ""
+        val fixed = if (isSentenceStart(before)) t.replaceFirstChar { it.uppercaseChar() } else t
+        return withLeadingSpace(fixed, before)
+    }
+
+    /** Parses "spoken phrase = replacement" lines from the dictionary editor. */
+    fun parseDictionary(text: String): Map<String, String> =
+        text.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains("=") }
+            .associate { line ->
+                val idx = line.indexOf('=')
+                line.substring(0, idx).trim().lowercase() to
+                    line.substring(idx + 1).trim().replace("\\n", "\n")
+            }
+            .filterKeys { it.isNotEmpty() }
+}

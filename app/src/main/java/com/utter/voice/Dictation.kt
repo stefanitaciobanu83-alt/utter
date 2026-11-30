@@ -1,0 +1,187 @@
+package com.utter.voice
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+
+/**
+ * Continuous dictation on top of Android's built-in (free) speech recogniser.
+ *
+ * Android's recogniser stops after a pause, so while the user is still "recording"
+ * we restart it automatically and hand back each finished phrase.
+ */
+class Dictation(
+    private val context: Context,
+    private val listener: Listener,
+) {
+    interface Listener {
+        fun onListeningChanged(listening: Boolean)
+        fun onPartial(text: String)
+        fun onPhrase(text: String)
+        fun onLevel(rmsDb: Float)
+        fun onError(message: String)
+        /** Called once after stop(), when the last phrase has been delivered. */
+        fun onFinished()
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var recognizer: SpeechRecognizer? = null
+    private var wantListening = false
+    private var language = ""
+    private var preferOffline = true
+    private var finishPending = false
+
+    val isListening get() = wantListening
+
+    fun isAvailable() = SpeechRecognizer.isRecognitionAvailable(context)
+
+    fun start(language: String, preferOffline: Boolean) {
+        this.language = language
+        this.preferOffline = preferOffline
+        if (wantListening) return
+        if (!isAvailable()) {
+            listener.onError("No speech recognition service found. Install or enable the Google app.")
+            return
+        }
+        wantListening = true
+        finishPending = false
+        listener.onListeningChanged(true)
+        startRecognizer()
+    }
+
+    fun stop() {
+        if (!wantListening) return
+        wantListening = false
+        finishPending = true
+        listener.onListeningChanged(false)
+        if (recognizer == null) {
+            finish()
+            return
+        }
+        // stopListening() delivers the final result for what was already said.
+        recognizer?.stopListening()
+        // Safety net in case the engine never calls back.
+        main.postDelayed({ if (!wantListening) finish() }, 3000)
+    }
+
+    fun cancel() {
+        wantListening = false
+        finishPending = false
+        recognizer?.cancel()
+        release()
+        listener.onListeningChanged(false)
+    }
+
+    private fun finish() {
+        release()
+        if (finishPending) {
+            finishPending = false
+            listener.onFinished()
+        }
+    }
+
+    private fun release() {
+        recognizer?.destroy()
+        recognizer = null
+    }
+
+    private fun startRecognizer() {
+        main.removeCallbacksAndMessages(null)
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(context).also {
+                it.setRecognitionListener(callbacks)
+            }
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            // Let the user pause to think without the engine giving up too early.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            if (language.isNotBlank()) putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+        }
+        try {
+            recognizer?.startListening(intent)
+        } catch (e: Exception) {
+            wantListening = false
+            listener.onListeningChanged(false)
+            listener.onError("Couldn't start the microphone: ${e.message}")
+        }
+    }
+
+    private fun restartSoon() {
+        if (!wantListening) {
+            finish()
+            return
+        }
+        main.postDelayed({ if (wantListening) startRecognizer() }, 150)
+    }
+
+    private val callbacks = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) = listener.onLevel(rmsdB)
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull().orEmpty()
+            if (text.isNotBlank()) listener.onPartial(text)
+        }
+
+        override fun onResults(results: Bundle?) {
+            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull().orEmpty()
+            if (text.isNotBlank()) listener.onPhrase(text)
+            restartSoon()
+        }
+
+        override fun onError(error: Int) {
+            when (error) {
+                // Silence / nothing understood: just keep listening.
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> restartSoon()
+
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                    release()
+                    restartSoon()
+                }
+
+                SpeechRecognizer.ERROR_CLIENT -> {
+                    // Usually caused by our own stop/cancel.
+                    if (wantListening) restartSoon() else finish()
+                }
+
+                else -> {
+                    val wasListening = wantListening
+                    wantListening = false
+                    finish()
+                    if (wasListening) {
+                        listener.onListeningChanged(false)
+                        listener.onError(describe(error))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun describe(error: Int) = when (error) {
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission needed. Open the Utter app to grant it."
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+            "Network error. Download an offline speech pack in your phone's settings to dictate offline."
+        SpeechRecognizer.ERROR_AUDIO -> "Microphone error."
+        SpeechRecognizer.ERROR_SERVER -> "Speech service error. Try again."
+        12, 13 -> "This language isn't available offline. Download it in your phone's voice settings, or turn off 'Prefer offline'."
+        else -> "Speech recognition error ($error)."
+    }
+}
