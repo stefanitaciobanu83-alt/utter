@@ -11,15 +11,31 @@ android {
         applicationId = "com.utter.voice"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // On GitHub, every build gets the next number automatically, so the app can
+        // tell when a newer version is available.
+        val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInt()
+        versionCode = 100 + run
+        versionName = "1.$run"
+    }
+
+    // One fixed key, kept in the repo (the owner chose this), so every build installs
+    // as an update over the previous one.
+    signingConfigs {
+        create("utter") {
+            storeFile = file("utter-release.jks")
+            storePassword = "utterkeystore"
+            keyAlias = "utter"
+            keyPassword = "utterkeystore"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so the release APK installs without extra setup.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("utter")
+        }
+        debug {
+            signingConfig = signingConfigs.getByName("utter")
         }
     }
 

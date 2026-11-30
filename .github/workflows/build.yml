@@ -22,6 +22,8 @@ jobs:
         run: |
           ./gradlew --no-daemon assembleRelease
           cp app/build/outputs/apk/release/app-release.apk Utter.apk
+          echo "{\"versionCode\": $((100 + GITHUB_RUN_NUMBER)), \"versionName\": \"1.${GITHUB_RUN_NUMBER}\"}" > version.json
+          cat version.json
       - uses: actions/upload-artifact@v4
         with:
           name: Utter-apk
@@ -32,7 +34,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest Utter.apk \
+          gh release create latest Utter.apk version.json \
             --title "Utter (latest build)" \
             --notes "Download Utter.apk on your Android phone and tap it to install." \
             --target "${GITHUB_SHA}"

@@ -53,6 +53,11 @@ class MainActivity : Activity() {
     private var tab = TAB_HOME
     private var crashMode = false
 
+    // Update state
+    private var update: Updater.Available? = null
+    private var updateStatus: String? = null
+    private var updateBusy = false
+
     // Languages tab state
     private var langStatus: LanguageSupport.Status? = null
     private var langStatusLoaded = false
@@ -109,6 +114,7 @@ class MainActivity : Activity() {
         styleSystemBars()
 
         showTab(intent?.getIntExtra(EXTRA_TAB, TAB_HOME) ?: TAB_HOME)
+        checkForUpdate(quiet = true)
     }
 
     /** If the app crashed last time, show the error (with a copy button) instead of the normal screen. */
@@ -180,6 +186,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (crashMode) return
+        // Back from Android's install prompt (e.g. cancelled): let the user try again.
+        if (updateStatus?.startsWith("Installing") == true) { updateBusy = false; updateStatus = null }
         if (tab == TAB_LANGUAGES) loadLanguageStatus()
         render()
     }
@@ -256,6 +264,13 @@ class MainActivity : Activity() {
 
     private fun renderHome() {
         subtitle("Free voice typing for every app. Speak naturally — Utter types clean text.")
+
+        update?.let { u ->
+            val c = card()
+            row(c, "Update available", updateStatus ?: "Version ${u.versionName} is ready to install",
+                leading = badge("↑", accent))
+            if (!updateBusy) primaryButton(c, "Update now") { startUpdate() }
+        }
 
         val mic = hasMic()
         val enabled = isEnabled()
@@ -526,6 +541,15 @@ class MainActivity : Activity() {
             hint(ai, "Off: nothing you say is sent anywhere by Utter.")
         }
 
+        val upd = card()
+        cardTitle(upd, "Updates")
+        val sub = updateStatus ?: update?.let { "Version ${it.versionName} is available" } ?: "Tap to check for a newer version"
+        row(upd, "Utter ${Updater.installedVersionName(this)}", sub, leading = badge("↑", if (update != null) accent else muted))
+        if (!updateBusy) {
+            if (update != null) primaryButton(upd, "Update now") { startUpdate() }
+            else secondaryButton(upd, "Check for updates") { checkForUpdate(quiet = false) }
+        }
+
         val about = card()
         row(about, "Utter 1.0", "Free, no account, no ads. Your settings and history stay on this phone.")
     }
@@ -583,6 +607,54 @@ class MainActivity : Activity() {
                 .setNegativeButton("Cancel", null)
                 .show()
         }
+    }
+
+    // ------------------------------------------------------------------ updates
+
+    private fun checkForUpdate(quiet: Boolean) {
+        if (updateBusy) return
+        if (!quiet) { updateStatus = "Checking…"; updateBusy = true; render() }
+        Updater.check(this) { result ->
+            if (isFinishing || isDestroyed) return@check
+            updateBusy = false
+            result.onSuccess { found ->
+                update = found
+                updateStatus = if (found == null && !quiet) "You have the latest version" else null
+            }.onFailure {
+                updateStatus = if (quiet) null else "Couldn't check: ${it.message}"
+            }
+            if (!quiet || update != null) render()
+        }
+    }
+
+    private fun startUpdate() {
+        if (!Updater.canInstall(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Allow updates")
+                .setMessage("Android needs your OK once for Utter to install its own updates.\n\n" +
+                    "On the next screen, switch on \"Allow from this source\", then come back and tap Update again.")
+                .setPositiveButton("Open settings") { _, _ -> Updater.openInstallPermission(this) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        updateBusy = true
+        updateStatus = "Downloading…"
+        render()
+        var lastShown = -1
+        Updater.downloadAndInstall(this,
+            onProgress = { pct ->
+                if (pct / 5 != lastShown) {
+                    lastShown = pct / 5
+                    updateStatus = if (pct >= 100) "Installing… confirm on the next screen" else "Downloading… $pct%"
+                    if (!isFinishing) render()
+                }
+            },
+            onError = { msg ->
+                updateBusy = false
+                updateStatus = "Update failed: $msg"
+                if (!isFinishing) render()
+            })
     }
 
     // ------------------------------------------------------------------ setup checks
