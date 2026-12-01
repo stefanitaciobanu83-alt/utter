@@ -46,6 +46,15 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("auto_start", false)
         set(v) = sp.edit().putBoolean("auto_start", v).apply()
 
+    /** "android" (live, Google's recogniser) or "whisper" (on-device, more accurate). */
+    var engine: String
+        get() = sp.getString("engine", "android") ?: "android"
+        set(v) = sp.edit().putString("engine", v).apply()
+
+    var whisperModel: String
+        get() = sp.getString("whisper_model", WhisperModels.DEFAULT_ID) ?: WhisperModels.DEFAULT_ID
+        set(v) = sp.edit().putString("whisper_model", v).apply()
+
     var autoPunctuation: Boolean
         get() = sp.getBoolean("auto_punct", true)
         set(v) = sp.edit().putBoolean("auto_punct", v).apply()

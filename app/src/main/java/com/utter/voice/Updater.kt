@@ -107,7 +107,8 @@ object Updater {
         }
     }
 
-    private fun download(url: String, to: File, progress: (Int) -> Unit) {
+    /** Downloads [url] to [to], following redirects; progress 0..100 (called on this thread). */
+    fun download(url: String, to: File, progress: (Int) -> Unit) {
         val conn = open(url)
         try {
             val total = conn.contentLengthLong

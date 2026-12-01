@@ -17,10 +17,18 @@ import android.speech.SpeechRecognizer
  * Android's recogniser stops after a pause, so while the user is still "recording"
  * we restart it automatically and hand back each finished phrase.
  */
+/** A speech-to-text engine the keyboard can drive: Android's recogniser or Whisper. */
+interface SpeechEngine {
+    val isListening: Boolean
+    fun start(language: String, preferOffline: Boolean, autoPunctuation: Boolean)
+    fun stop()
+    fun cancel()
+}
+
 class Dictation(
     private val context: Context,
     private val listener: Listener,
-) {
+) : SpeechEngine {
     interface Listener {
         fun onListeningChanged(listening: Boolean)
         fun onPartial(text: String)
@@ -45,11 +53,11 @@ class Dictation(
     /** language -> time the offline recogniser last failed for it (retry after 10 min). */
     private val offlineMissing = mutableMapOf<String, Long>()
 
-    val isListening get() = wantListening
+    override val isListening get() = wantListening
 
     fun isAvailable() = SpeechRecognizer.isRecognitionAvailable(context)
 
-    fun start(language: String, preferOffline: Boolean, autoPunctuation: Boolean = true) {
+    override fun start(language: String, preferOffline: Boolean, autoPunctuation: Boolean) {
         this.language = language
         this.preferOffline = preferOffline
         this.autoPunctuation = autoPunctuation
@@ -69,7 +77,7 @@ class Dictation(
         startRecognizer()
     }
 
-    fun stop() {
+    override fun stop() {
         if (!wantListening) return
         wantListening = false
         finishPending = true
@@ -84,7 +92,7 @@ class Dictation(
         main.postDelayed({ if (!wantListening) finish() }, 3000)
     }
 
-    fun cancel() {
+    override fun cancel() {
         wantListening = false
         finishPending = false
         recognizer?.cancel()

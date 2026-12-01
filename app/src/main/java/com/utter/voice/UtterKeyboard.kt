@@ -33,6 +33,11 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
 
     private lateinit var prefs: Prefs
     private lateinit var dictation: Dictation
+    private var whisper: WhisperDictation? = null
+    /** The engine used for the current/last dictation. */
+    private lateinit var engine: SpeechEngine
+    /** Shown instead of "Listening…" when Whisper was chosen but can't be used. */
+    private var engineNotice: String? = null
     private val main = Handler(Looper.getMainLooper())
 
     private var preview: TextView? = null
@@ -62,11 +67,22 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         super.onCreate()
         prefs = Prefs(this)
         dictation = Dictation(this, this)
+        engine = dictation
     }
 
     override fun onDestroy() {
+        engine.cancel()
         dictation.cancel()
+        whisper?.cancel()
+        WhisperEngine.release()
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Free the Whisper model if Android is short on memory (it reloads on next use).
+        @Suppress("DEPRECATION")
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL && !engine.isListening) WhisperEngine.release()
     }
 
     // ------------------------------------------------------------------ UI
@@ -135,9 +151,9 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         })
         if (m == Mode.LETTERS) updateAutoShift()
         if (m == Mode.VOICE) {
-            mic?.setListening(dictation.isListening)
-            if (!dictation.isListening) showIdle()
-        } else if (!dictation.isListening) {
+            mic?.setListening(engine.isListening)
+            if (!engine.isListening) showIdle()
+        } else if (!engine.isListening) {
             showMessage("Hold a, i, s, t for ă â î ș ț  ·  🎤 to talk")
         }
     }
@@ -237,7 +253,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
             weight(1.5f, keyH))
         r.addView(key("🎤", "Back to voice") {
             showMode(Mode.VOICE)
-            if (hasMicPermission() && !dictation.isListening) startDictation()
+            if (hasMicPermission() && !engine.isListening) startDictation()
         }.apply { setOnLongClickListener { showMode(Mode.VOICE); true } }, weight(1.2f, keyH))
         r.addView(key(",", "Comma") { type(","); updateAutoShift() }, weight(1f, keyH))
         r.addView(key("space", "Space") { typeSpace() }, weight(4f, keyH))
@@ -417,16 +433,21 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         } else if (mode == Mode.LETTERS) {
             updateAutoShift()
         }
-        mic?.setListening(dictation.isListening)
+        mic?.setListening(engine.isListening)
         langKey?.text = langLabel()
-        if (mode == Mode.VOICE && !dictation.isListening) showIdle()
-        if (!restarting && mode == Mode.VOICE && prefs.autoStart && hasMicPermission() && !dictation.isListening) {
+        if (mode == Mode.VOICE && !engine.isListening) showIdle()
+        if (prefs.engine == "whisper") {
+            WhisperModels.byId(prefs.whisperModel)?.takeIf { WhisperModels.isDownloaded(this, it) }?.let {
+                if (WhisperLib.isLoaded) WhisperEngine.preload(WhisperModels.file(this, it))
+            }
+        }
+        if (!restarting && mode == Mode.VOICE && prefs.autoStart && hasMicPermission() && !engine.isListening) {
             startDictation()
         }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        if (dictation.isListening) dictation.stop()
+        if (engine.isListening) engine.stop()
         super.onFinishInputView(finishingInput)
     }
 
@@ -442,9 +463,9 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
                     return true
                 }
                 pressStart = SystemClock.uptimeMillis()
-                if (dictation.isListening) {
+                if (engine.isListening) {
                     pressStartedListening = false
-                    dictation.stop()
+                    engine.stop()
                 } else {
                     pressStartedListening = true
                     startDictation()
@@ -453,7 +474,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 // Held for a while = push-to-talk, so releasing finishes.
                 val held = SystemClock.uptimeMillis() - pressStart
-                if (pressStartedListening && held > 600 && dictation.isListening) dictation.stop()
+                if (pressStartedListening && held > 600 && engine.isListening) engine.stop()
                 pressStartedListening = false
                 if (e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
             }
@@ -466,7 +487,28 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         sessionPhrases.clear()
         sessionInserted.setLength(0)
         aiThisSession = prefs.aiEnabled && prefs.aiBaseUrl.isNotBlank()
-        dictation.start(prefs.activeLanguage, prefs.preferOffline, prefs.autoPunctuation)
+        engine = pickEngine()
+        engine.start(prefs.activeLanguage, prefs.preferOffline, prefs.autoPunctuation)
+    }
+
+    /** Whisper if chosen and ready, otherwise Android's recogniser (with a note why). */
+    private fun pickEngine(): SpeechEngine {
+        if (prefs.engine != "whisper") return dictation
+        val model = WhisperModels.byId(prefs.whisperModel)
+        if (model == null || !WhisperModels.isDownloaded(this, model)) {
+            engineNotice = "Whisper model not downloaded yet — using Android speech (Utter → Settings)"
+            return dictation
+        }
+        if (!WhisperLib.isLoaded) {
+            engineNotice = "Whisper can't run on this phone — using Android speech"
+            return dictation
+        }
+        val file = WhisperModels.file(this, model)
+        val current = whisper
+        if (current != null && current.modelFile == file) return current
+        return WhisperDictation(this, file) {
+            TextCleaner.parseDictionary(prefs.dictionary).values.filter { !it.contains('\n') }
+        }.also { whisper = it }
     }
 
     private fun hasMicPermission() =
@@ -476,7 +518,10 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
 
     override fun onListeningChanged(listening: Boolean) {
         mic?.setListening(listening)
-        if (listening) showMessage("Listening…")
+        if (listening) {
+            showMessage(engineNotice ?: if (engine is WhisperDictation) "Listening (Whisper)…" else "Listening…")
+            engineNotice = null
+        }
         else if (!aiThisSession || sessionPhrases.isEmpty()) showIdle()
     }
 
@@ -507,7 +552,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
             return
         }
         insertCleaned(text)
-        if (dictation.isListening) showMessage("Listening…")
+        if (engine.isListening) showMessage("Listening…")
     }
 
     override fun onFinished() {
@@ -646,7 +691,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
     }
 
     private fun switchKeyboard() {
-        if (dictation.isListening) dictation.stop()
+        if (engine.isListening) engine.stop()
         if (!switchToNextInputMethod(false)) {
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
@@ -664,7 +709,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
                 "Only one language. Hold this key to add more.")
             return
         }
-        if (dictation.isListening) dictation.stop()
+        if (engine.isListening) engine.stop()
         val next = prefs.cycleLanguage()
         langKey?.text = langLabel()
         showMessage("Language: ${LanguageSupport.displayName(next)}")

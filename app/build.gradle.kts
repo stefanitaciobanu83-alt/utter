@@ -16,6 +16,17 @@ android {
         val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInt()
         versionCode = 100 + run
         versionName = "1.$run"
+
+        // Whisper's native code is built for 64-bit ARM phones (practically all phones since ~2017).
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
     }
 
     // One fixed key, kept in the repo (the owner chose this), so every build installs

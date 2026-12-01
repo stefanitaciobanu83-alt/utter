@@ -18,10 +18,26 @@ jobs:
           java-version: 17
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest -Dorg.gradle.jvmargs=-Xmx3g
+      - name: Whisper smoke test (desktop build + real transcription)
+        run: |
+          cmake -S app/src/main/cpp -B build-whisper -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-whisper -j4
+          curl -fL --retry 3 -o ggml-tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+          javac -d build-whisper/smoke ci/smoke/com/utter/voice/WhisperLib.java ci/smoke/WhisperSmoke.java
+          java -Djava.library.path=build-whisper -cp build-whisper/smoke WhisperSmoke \
+            ggml-tiny.bin build-whisper/_deps/whisper-src/samples/jfk.wav "ask what your country"
+      - name: Check the in-app model download links
+        run: |
+          for m in base-q5_1 small-q5_1 large-v3-turbo-q5_0; do
+            size=$(curl -fsIL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin | grep -i '^content-length' | tail -1 | tr -dc 0-9)
+            echo "ggml-$m.bin: $((size / 1000000)) MB"
+            [ "${size:-0}" -gt 10000000 ]
+          done
       - name: Build APK
         run: |
           ./gradlew --no-daemon assembleRelease
           cp app/build/outputs/apk/release/app-release.apk Utter.apk
+          unzip -l Utter.apk | grep 'lib/arm64-v8a/libutterwhisper.so'
           echo "{\"versionCode\": $((100 + GITHUB_RUN_NUMBER)), \"versionName\": \"1.${GITHUB_RUN_NUMBER}\"}" > version.json
           cat version.json
       - uses: actions/upload-artifact@v4

@@ -26,6 +26,9 @@ class LaunchTest {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         activity.onWindowFocusChanged(true)
         for (tab in listOf("Languages", "Settings", "History", "Home")) clickTab(activity, tab)
+        // Settings again with Whisper chosen, so the model list is drawn too.
+        Prefs(activity).engine = "whisper"
+        clickTab(activity, "Settings")
     }
 
     private fun findByDesc(root: View, desc: String): View? {

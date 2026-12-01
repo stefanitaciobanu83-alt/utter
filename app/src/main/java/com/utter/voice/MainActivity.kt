@@ -116,6 +116,7 @@ class MainActivity : Activity() {
 
         showTab(intent?.getIntExtra(EXTRA_TAB, TAB_HOME) ?: TAB_HOME)
         checkForUpdate(quiet = true)
+        WhisperModels.onChange = { if (tab == TAB_SETTINGS && !isFinishing) render() }
         Updater.onInstallFailed = { msg ->
             updateBusy = false
             updateFailed = true
@@ -514,6 +515,8 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ Settings
 
     private fun renderSettings() {
+        renderEngineCard()
+
         val clean = card()
         cardTitle(clean, "Cleanup")
         switchRow(clean, "Remove filler words", "um, uh, hmm… / ăă, îî…", prefs.removeFillers) { prefs.removeFillers = it }
@@ -562,6 +565,66 @@ class MainActivity : Activity() {
 
         val about = card()
         row(about, "Utter 1.0", "Free, no account, no ads. Your settings and history stay on this phone.")
+    }
+
+    private fun renderEngineCard() {
+        val c = card()
+        cardTitle(c, "Speech engine")
+        val whisperOn = prefs.engine == "whisper"
+        row(c, "Android", "Live — words appear as you speak. Uses Google's speech service.",
+            leading = badge(if (!whisperOn) "✓" else "", if (!whisperOn) accent else muted)) {
+            prefs.engine = "android"; render()
+        }
+        row(c, "Whisper", "More accurate, especially in Romanian. Fully offline. Text appears after you stop talking.",
+            leading = badge(if (whisperOn) "✓" else "", if (whisperOn) accent else muted)) {
+            prefs.engine = "whisper"
+            if (WhisperModels.ALL.none { WhisperModels.isDownloaded(this, it) || WhisperModels.isDownloading(it) }) {
+                toast("Download a Whisper model below")
+            }
+            render()
+        }
+        if (!whisperOn) return
+
+        hint(c, "Choose a model. Bigger = more accurate but slower. Downloads once; Wi-Fi recommended.")
+        val selected = prefs.whisperModel
+        for (m in WhisperModels.ALL) {
+            val downloaded = WhisperModels.isDownloaded(this, m)
+            val pct = WhisperModels.progress[m.id]
+            val err = WhisperModels.errors[m.id]
+            val isSelected = m.id == selected
+            val status = when {
+                pct != null -> "Downloading… $pct%"
+                err != null -> "Download failed: $err"
+                downloaded && isSelected -> "✓ In use · ${m.description}"
+                downloaded -> "Downloaded · ${m.description}"
+                else -> "~${m.sizeMb} MB · ${m.description}"
+            }
+            val trailing: View? = when {
+                pct != null -> null
+                !downloaded -> pill("Download", filled = isSelected) {
+                    prefs.whisperModel = m.id
+                    WhisperModels.download(this, m)
+                    render()
+                }
+                else -> pill("Delete", filled = false) {
+                    AlertDialog.Builder(this)
+                        .setMessage("Delete the ${m.title} model (${m.sizeMb} MB)?")
+                        .setPositiveButton("Delete") { _, _ -> WhisperModels.delete(this, m); render() }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+            row(c, m.title + if (m.id == WhisperModels.DEFAULT_ID) " (recommended)" else "", status,
+                leading = badge(if (isSelected) "✓" else "", if (isSelected) accent else muted),
+                trailing = trailing) {
+                prefs.whisperModel = m.id
+                render()
+            }
+        }
+        val chosen = WhisperModels.byId(selected)
+        if (chosen != null && !WhisperModels.isDownloaded(this, chosen) && !WhisperModels.isDownloading(chosen)) {
+            hint(c, "Until a model is downloaded, Utter uses Android speech.")
+        }
     }
 
     private fun editDictionary() {
@@ -644,6 +707,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (!crashMode && Updater.onInstallFailed != null) Updater.onInstallFailed = null
+        if (!crashMode) WhisperModels.onChange = null
         super.onDestroy()
     }
 
