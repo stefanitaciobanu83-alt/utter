@@ -14,8 +14,9 @@ set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 if(ANDROID)
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
     if(ANDROID_ABI STREQUAL "arm64-v8a")
-        # Same target as whisper.cpp's own Android example (phones from ~2018 on).
-        set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16" CACHE STRING "" FORCE)
+        # Dot-product + fp16 instructions: what makes quantized Whisper models fast.
+        # (Phones without them are detected in Kotlin and fall back to Android speech.)
+        set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
     endif()
 endif()
 

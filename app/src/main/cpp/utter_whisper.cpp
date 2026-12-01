@@ -16,6 +16,7 @@ Java_com_utter_voice_WhisperLib_nativeInit(JNIEnv *env, jclass, jstring modelPat
     std::string path = str(env, modelPath);
     whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = false;
+    cp.flash_attn = true;   // faster attention on CPU
     whisper_context *ctx = whisper_init_from_file_with_params(path.c_str(), cp);
     return reinterpret_cast<jlong>(ctx);
 }
@@ -51,8 +52,14 @@ Java_com_utter_voice_WhisperLib_nativeTranscribe(JNIEnv *env, jclass, jlong ctxP
     wp.language = lang.c_str();
     wp.detect_language = false;
     if (!initialPrompt.empty()) wp.initial_prompt = initialPrompt.c_str();
+    // No temperature-fallback re-decoding: one pass is much faster on a phone.
+    wp.temperature_inc = 0.0f;
 
     const jsize n = env->GetArrayLength(audio);
+    // Whisper always encodes a 30 s window (1500 frames, 50 per second). For short
+    // dictation, only encode what was recorded plus a margin: several times faster.
+    const int ctxFrames = static_cast<int>(n / 16000.0 * 50.0) + 256;
+    if (ctxFrames < whisper_model_n_audio_ctx(ctx)) wp.audio_ctx = ctxFrames;
     jfloat *samples = env->GetFloatArrayElements(audio, nullptr);
     const int rc = whisper_full(ctx, wp, samples, n);
     env->ReleaseFloatArrayElements(audio, samples, JNI_ABORT);

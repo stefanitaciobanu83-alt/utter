@@ -10,6 +10,10 @@ object WhisperLib {
 
     /** Loads the native library on first use; false if this phone can't run it. */
     val isLoaded: Boolean by lazy {
+        if (!cpuSupported()) {
+            loadError = "this phone's processor is too old for Whisper"
+            return@lazy false
+        }
         try {
             System.loadLibrary("utterwhisper")
             true
@@ -17,6 +21,13 @@ object WhisperLib {
             loadError = t.message ?: t.javaClass.simpleName
             false
         }
+    }
+
+    /** The native code needs ARMv8.2 dot-product + fp16 (most phones since ~2019). */
+    private fun cpuSupported(): Boolean {
+        val features = runCatching { java.io.File("/proc/cpuinfo").readText() }.getOrNull() ?: return true
+        val line = features.lineSequence().firstOrNull { it.startsWith("Features") } ?: return true
+        return "asimddp" in line && ("asimdhp" in line || "fphp" in line)
     }
 
     @JvmStatic external fun nativeInit(modelPath: String): Long

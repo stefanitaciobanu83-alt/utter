@@ -141,7 +141,16 @@ class WhisperDictation(
             return
         }
         busy = true
-        main.post { listener.onInfo("✍️  Writing…") }
+        val started = SystemClock.elapsedRealtime()
+        val ticker = object : Runnable {
+            override fun run() {
+                if (!busy) return
+                val secs = (SystemClock.elapsedRealtime() - started) / 1000
+                listener.onInfo(if (secs == 0L) "✍️  Writing…" else "✍️  Writing… ${secs}s")
+                main.postDelayed(this, 1000)
+            }
+        }
+        main.post(ticker)
         // Whisper needs at least ~1 second of audio.
         val audio = FloatArray(max(pcm.size, RATE + RATE / 10))
         for (i in pcm.indices) audio[i] = pcm[i] / 32768f
@@ -149,10 +158,16 @@ class WhisperDictation(
         val lang = whisperLanguage(language)
         val result = runCatching { WhisperEngine.transcribe(modelFile, audio, lang, prompt(lang)) }
         busy = false
+        val took = (SystemClock.elapsedRealtime() - started) / 1000.0
+        val spoke = pcm.size / RATE.toDouble()
         main.post {
+            main.removeCallbacks(ticker)
             result.onSuccess { raw ->
                 val text = tidy(raw)
-                if (text.isNotBlank()) listener.onPhrase(text) else listener.onInfo("Didn't catch that")
+                if (text.isNotBlank()) {
+                    listener.onPhrase(text)
+                    listener.onInfo(String.format(Locale.US, "%.0f s of speech · written in %.1f s", spoke, took))
+                } else listener.onInfo("Didn't catch that")
             }.onFailure {
                 listener.onError(it.message ?: "Whisper failed")
             }
