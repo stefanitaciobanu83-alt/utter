@@ -19,22 +19,31 @@ object GroqWhisper {
     private val MODELS = listOf("whisper-large-v3-turbo", "whisper-large-v3")
 
     /** A failure with a message that can be shown to the user as-is. */
-    class GroqException(message: String) : IOException(message)
+    class GroqException(message: String, val limitedForSec: Long? = null) : IOException(message)
+
+    /** model -> time (elapsedRealtime ms) until which its free limit is used up. */
+    private val limitedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /** Blocking. Returns the transcript. */
     fun transcribe(key: String, pcm: ShortArray, sampleRate: Int, language: String, prompt: String): String {
         val wav = wav(pcm, sampleRate)
         var lastError: GroqException? = null
         for (model in MODELS) {
+            // Skip a model whose free limit is used up (each model has its own limit).
+            if ((limitedUntil[model] ?: 0L) > android.os.SystemClock.elapsedRealtime()) continue
             try {
                 return request(key, wav, model, language, prompt)
             } catch (e: GroqException) {
                 lastError = e
-                // Only try the next model if this one doesn't exist (renamed/retired).
+                if (e.limitedForSec != null) {
+                    limitedUntil[model] = android.os.SystemClock.elapsedRealtime() + e.limitedForSec * 1000
+                    continue
+                }
+                // Also try the next model if this one doesn't exist (renamed/retired).
                 if (!(e.message ?: "").contains("model", ignoreCase = true)) throw e
             }
         }
-        throw lastError ?: GroqException("Groq failed")
+        throw lastError ?: GroqException("Groq's free limit is used up for now")
     }
 
     /** Checks that the key works. Returns null if OK, otherwise a readable problem. */
@@ -90,7 +99,10 @@ object GroqWhisper {
             when {
                 code in 200..299 -> return parseText(text)
                 code == 401 || code == 403 -> throw GroqException("Groq didn't accept your key — check it in Utter → Settings")
-                code == 429 -> throw GroqException("Groq's free limit is used up for now")
+                code == 429 -> {
+                    val retry = conn.getHeaderField("retry-after")?.toDoubleOrNull()?.toLong()
+                    throw GroqException("Groq's free limit is used up for now", (retry ?: 60L).coerceIn(5L, 24 * 3600L))
+                }
                 code == 413 -> throw GroqException("recording too long for Groq")
                 else -> throw GroqException("Groq error ${code}: ${errorMessage(text)}")
             }

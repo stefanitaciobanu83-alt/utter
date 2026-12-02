@@ -9,6 +9,16 @@ class Prefs(context: Context) {
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences("utter", Context.MODE_PRIVATE)
 
+    init {
+        // v1.17: models are now chosen per request (with fallback); drop the one 1.16 auto-saved.
+        if (!sp.getBoolean("ai_model_auto_v2", false)) {
+            val saved = sp.getString("ai_model", "") ?: ""
+            val edit = sp.edit().putBoolean("ai_model_auto_v2", true)
+            if (saved in AiPolisher.PREFERRED) edit.putString("ai_model", "")
+            edit.apply()
+        }
+    }
+
     var language: String
         get() = sp.getString("language", "") ?: ""
         set(v) = sp.edit().putString("language", v.trim()).apply()

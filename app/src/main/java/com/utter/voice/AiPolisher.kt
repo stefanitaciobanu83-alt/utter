@@ -29,19 +29,34 @@ Reply with the cleaned text only, no quotes or explanations."""
 
     private val main = Handler(Looper.getMainLooper())
 
-    /** Preferred chat models, best first. Used when no model is set or the set one was retired. */
-    private val PREFERRED = listOf(
-        "llama-3.3-70b-versatile",
-        "openai/gpt-oss-120b",
-        "meta-llama/llama-4-maverick-17b-128e-instruct",
-        "openai/gpt-oss-20b",
+    /**
+     * Chat models to try, in order. Lighter models first: they're fast, plenty good for
+     * tidying dictation, and get bigger free allowances. Each model has its own free limit,
+     * so when one is used up the next one is tried.
+     */
+    val PREFERRED = listOf(
         "meta-llama/llama-4-scout-17b-16e-instruct",
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-20b",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "openai/gpt-oss-120b",
         "moonshotai/kimi-k2-instruct",
         "qwen/qwen3-32b",
     )
-    private val NOT_CHAT = Regex("whisper|tts|guard|playai|orpheus|embed|distil", RegexOption.IGNORE_CASE)
+    private val NOT_CHAT = Regex("whisper|tts|guard|playai|orpheus|embed|distil|compound", RegexOption.IGNORE_CASE)
 
+    /** The model doesn't exist (renamed/retired). */
     private class ModelMissing(message: String) : Exception(message)
+    /** This model's free limit is used up for now. */
+    private class RateLimited(val retryAfterSec: Long) : Exception("rate limited")
+
+    /** model -> time (elapsedRealtime ms) until which it's at its limit. */
+    private val limitedUntil = mutableMapOf<String, Long>()
+    private val missing = mutableSetOf<String>()
+    private var available: List<String>? = null
+    private var availableAt = 0L
+
+    private fun now() = android.os.SystemClock.elapsedRealtime()
 
     fun polish(
         text: String,
@@ -51,37 +66,73 @@ Reply with the cleaned text only, no quotes or explanations."""
     ) {
         val baseUrl = prefs.aiBaseUrl
         val key = prefs.effectiveAiKey
-        val model = prefs.aiModel
+        val chosen = prefs.aiModel
         val style = prefs.aiStyle
         thread(name = "utter-ai") {
-            val result = runCatching {
-                try {
-                    if (model.isBlank()) throw ModelMissing("no model set")
-                    request(baseUrl, key, model, style, appContext, text)
-                } catch (e: ModelMissing) {
-                    // Pick an available model automatically and remember it.
-                    val picked = pickModel(baseUrl, key) ?: error("No suitable AI model found (${e.message})")
-                    main.post { prefs.aiModel = picked }
-                    request(baseUrl, key, picked, style, appContext, text)
-                }
-            }
+            val result = runCatching { polishWithFallback(baseUrl, key, chosen, style, appContext, text) }
             main.post { onDone(result) }
         }
     }
 
-    /** Asks the service which models exist and returns the best match, or null. */
-    private fun pickModel(baseUrl: String, key: String): String? {
+    @Synchronized
+    private fun polishWithFallback(
+        baseUrl: String, key: String, chosen: String, style: String, appContext: String?, text: String,
+    ): String {
+        val candidates = candidates(baseUrl, key, chosen)
+        if (candidates.isEmpty()) error("no suitable AI model found")
+        var soonestReset = Long.MAX_VALUE
+        var tried = 0
+        for (model in candidates) {
+            val until = limitedUntil[model] ?: 0L
+            if (until > now()) { soonestReset = minOf(soonestReset, until); continue }
+            tried++
+            try {
+                return request(baseUrl, key, model, style, appContext, text)
+            } catch (e: RateLimited) {
+                val until2 = now() + e.retryAfterSec * 1000
+                limitedUntil[model] = until2
+                soonestReset = minOf(soonestReset, until2)
+            } catch (e: ModelMissing) {
+                missing += model
+                available = null // refresh the list next time
+            }
+            if (tried >= 4) break // don't keep the user waiting too long
+        }
+        val wait = if (soonestReset == Long.MAX_VALUE) "" else
+            " — try again in about ${((soonestReset - now()) / 60000 + 1)} min"
+        error("the free AI limit is used up for now$wait")
+    }
+
+    /** The user's chosen model first (if any), then available preferred models, then any other chat model. */
+    private fun candidates(baseUrl: String, key: String, chosen: String): List<String> {
+        val ids = availableModels(baseUrl, key)
+        val list = mutableListOf<String>()
+        if (chosen.isNotBlank()) list += chosen
+        if (ids != null) {
+            list += PREFERRED.filter { it in ids }
+            list += ids.filter { !NOT_CHAT.containsMatchIn(it) && it !in PREFERRED }
+        } else {
+            list += PREFERRED // couldn't list models (e.g. a service without /models): just try them
+        }
+        return list.distinct().filter { it !in missing }
+    }
+
+    /** The service's model list, cached for an hour. Null if it can't be listed. */
+    private fun availableModels(baseUrl: String, key: String): List<String>? {
+        available?.let { if (now() - availableAt < 3_600_000) return it }
         val conn = URL("$baseUrl/models").openConnection() as HttpURLConnection
-        try {
+        return try {
             conn.connectTimeout = 8000
             conn.readTimeout = 10000
             if (key.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $key")
             if (conn.responseCode !in 200..299) return null
             val data = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).getJSONArray("data")
-            val ids = (0 until data.length()).map { data.getJSONObject(it).getString("id") }
-            return PREFERRED.firstOrNull { it in ids } ?: ids.firstOrNull { !NOT_CHAT.containsMatchIn(it) }
+            (0 until data.length()).map { data.getJSONObject(it).getString("id") }.also {
+                available = it
+                availableAt = now()
+            }
         } catch (e: Exception) {
-            return null
+            null
         } finally {
             conn.disconnect()
         }
@@ -122,7 +173,10 @@ Reply with the cleaned text only, no quotes or explanations."""
                     throw ModelMissing(message)
                 }
                 if (code == 401 || code == 403) error("the AI key wasn't accepted")
-                if (code == 429) error("the free AI limit is used up for now")
+                if (code == 429) {
+                    val retry = conn.getHeaderField("retry-after")?.toDoubleOrNull()?.toLong()
+                    throw RateLimited((retry ?: 60L).coerceIn(5L, 24 * 3600L))
+                }
                 error("HTTP $code: $message")
             }
 
