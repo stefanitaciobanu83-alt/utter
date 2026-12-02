@@ -36,7 +36,7 @@ Reply with the cleaned text only, no quotes or explanations."""
         onDone: (Result<String>) -> Unit,
     ) {
         val baseUrl = prefs.aiBaseUrl
-        val key = prefs.aiKey
+        val key = prefs.effectiveAiKey
         val model = prefs.aiModel
         val style = prefs.aiStyle
         thread(name = "utter-ai") {

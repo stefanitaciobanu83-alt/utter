@@ -46,10 +46,19 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("auto_start", false)
         set(v) = sp.edit().putBoolean("auto_start", v).apply()
 
-    /** "android" (live, Google's recogniser) or "whisper" (on-device, more accurate). */
+    /** "android" (live), "whisper" (on-phone Whisper) or "groq" (cloud Whisper via Groq). */
     var engine: String
         get() = sp.getString("engine", "android") ?: "android"
         set(v) = sp.edit().putString("engine", v).apply()
+
+    /** Personal Groq API key (console.groq.com) for cloud Whisper and AI polish. */
+    var groqKey: String
+        get() = sp.getString("groq_key", "") ?: ""
+        set(v) = sp.edit().putString("groq_key", v.trim()).apply()
+
+    /** The key AI polish should send: its own, or the Groq key when polishing with Groq. */
+    val effectiveAiKey: String
+        get() = aiKey.ifBlank { if (aiBaseUrl.contains("groq.com")) groqKey else "" }
 
     var whisperModel: String
         get() = sp.getString("whisper_model", WhisperModels.DEFAULT_ID) ?: WhisperModels.DEFAULT_ID

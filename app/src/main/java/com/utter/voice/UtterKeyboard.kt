@@ -436,7 +436,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         mic?.setListening(engine.isListening)
         langKey?.text = langLabel()
         if (mode == Mode.VOICE && !engine.isListening) showIdle()
-        if (prefs.engine == "whisper") {
+        if (prefs.engine == "whisper") { // on-phone mode: load the model early
             WhisperModels.byId(prefs.whisperModel)?.takeIf { WhisperModels.isDownloaded(this, it) }?.let {
                 if (WhisperLib.isLoaded) WhisperEngine.preload(WhisperModels.file(this, it))
             }
@@ -491,22 +491,32 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         engine.start(prefs.activeLanguage, prefs.preferOffline, prefs.autoPunctuation)
     }
 
-    /** Whisper if chosen and ready, otherwise Android's recogniser (with a note why). */
+    /** The engine chosen in Settings if it's ready, otherwise the best fallback (with a note why). */
     private fun pickEngine(): SpeechEngine {
-        if (prefs.engine != "whisper") return dictation
-        val model = WhisperModels.byId(prefs.whisperModel)
-        if (model == null || !WhisperModels.isDownloaded(this, model)) {
-            engineNotice = "Whisper model not downloaded yet — using Android speech (Utter → Settings)"
+        val engineChoice = prefs.engine
+        if (engineChoice == "android") return dictation
+
+        val localModel = WhisperModels.byId(prefs.whisperModel)
+            ?.takeIf { WhisperModels.isDownloaded(this, it) && WhisperLib.isLoaded }
+            ?.let { WhisperModels.file(this, it) }
+        var key: String? = null
+        if (engineChoice == "groq") {
+            key = prefs.groqKey.ifBlank { null }
+            if (key == null) {
+                engineNotice = "Add your free Groq key in Utter → Settings → Speech engine" +
+                    if (localModel != null) " — using on-phone Whisper" else " — using Android speech"
+            }
+        }
+        if (key == null && localModel == null) {
+            if (engineNotice == null) {
+                engineNotice = if (!WhisperLib.isLoaded) "Whisper can't run on this phone — using Android speech"
+                else "Whisper model not downloaded yet — using Android speech (Utter → Settings)"
+            }
             return dictation
         }
-        if (!WhisperLib.isLoaded) {
-            engineNotice = "Whisper can't run on this phone — using Android speech"
-            return dictation
-        }
-        val file = WhisperModels.file(this, model)
         val current = whisper
-        if (current != null && current.modelFile == file) return current
-        return WhisperDictation(this, file) {
+        if (current != null && current.modelFile == localModel && current.groqKey == key) return current
+        return WhisperDictation(this, localModel, key) {
             TextCleaner.parseDictionary(prefs.dictionary).values.filter { !it.contains('\n') }
         }.also { whisper = it }
     }
@@ -519,7 +529,12 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
     override fun onListeningChanged(listening: Boolean) {
         mic?.setListening(listening)
         if (listening) {
-            showMessage(engineNotice ?: if (engine is WhisperDictation) "Listening (Whisper)…" else "Listening…")
+            val label = when {
+                engine !is WhisperDictation -> "Listening…"
+                (engine as WhisperDictation).groqKey != null -> "Listening (Whisper Cloud)…"
+                else -> "Listening (Whisper)…"
+            }
+            showMessage(engineNotice ?: label)
             engineNotice = null
         }
         else if (!aiThisSession || sessionPhrases.isEmpty()) showIdle()
@@ -625,7 +640,7 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
         // Local cleanup first (dictionary, spoken punctuation), then the AI pass.
         val local = TextCleaner.clean(phrases.joinToString(" "), null, prefs.cleanerOptions())
         if (local.isBlank()) { showIdle(); return }
-        if (prefs.aiKey.isBlank() && prefs.aiBaseUrl.contains("groq.com")) {
+        if (prefs.effectiveAiKey.isBlank() && prefs.aiBaseUrl.contains("groq.com")) {
             insertFinal(TextCleaner.fitToContext(local, textBeforeCursor()))
             saveHistory()
             showMessage("AI polish is on but no API key is set — inserted without AI.", error = true)

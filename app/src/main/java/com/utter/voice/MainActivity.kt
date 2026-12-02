@@ -546,7 +546,8 @@ class MainActivity : Activity() {
             hint(ai, "Free options: a Groq key from console.groq.com, or Ollama on your computer " +
                 "(e.g. http://192.168.1.10:11434/v1, no key needed).")
             field(ai, "API address", prefs.aiBaseUrl) { prefs.aiBaseUrl = it }
-            field(ai, "API key", prefs.aiKey, password = true) { prefs.aiKey = it }
+            field(ai, "API key", prefs.aiKey, password = true,
+                hintText = if (prefs.groqKey.isNotBlank()) "Blank = use your Groq key" else null) { prefs.aiKey = it }
             field(ai, "Model", prefs.aiModel) { prefs.aiModel = it }
             field(ai, "Style (optional)", prefs.aiStyle, hintText = "e.g. casual tone, British spelling") { prefs.aiStyle = it }
         } else {
@@ -570,22 +571,37 @@ class MainActivity : Activity() {
     private fun renderEngineCard() {
         val c = card()
         cardTitle(c, "Speech engine")
-        val whisperOn = prefs.engine == "whisper"
-        row(c, "Android", "Live — words appear as you speak. Uses Google's speech service.",
-            leading = badge(if (!whisperOn) "✓" else "", if (!whisperOn) accent else muted)) {
-            prefs.engine = "android"; render()
+        val choice = prefs.engine
+        fun engineRow(id: String, title: String, sub: String, onPick: () -> Unit = {}) {
+            val on = choice == id
+            row(c, title, sub, leading = badge(if (on) "✓" else "", if (on) accent else muted)) {
+                prefs.engine = id
+                onPick()
+                render()
+            }
         }
-        row(c, "Whisper", "More accurate, especially in Romanian. Fully offline. Text appears after you stop talking.",
-            leading = badge(if (whisperOn) "✓" else "", if (whisperOn) accent else muted)) {
-            prefs.engine = "whisper"
+        engineRow("android", "Android", "Live — words appear as you speak. Uses Google's speech service.")
+        engineRow("groq", "Whisper Cloud (Groq)",
+            "Fastest and most accurate, any language. Needs internet and a free Groq key; audio is sent to Groq.")
+        engineRow("whisper", "Whisper on phone",
+            "Private and offline. Slower; text appears a few seconds after you stop.") {
             if (WhisperModels.ALL.none { WhisperModels.isDownloaded(this, it) || WhisperModels.isDownloading(it) }) {
                 toast("Download a Whisper model below")
             }
-            render()
         }
-        if (!whisperOn) return
+        if (choice == "android") return
 
-        hint(c, "Choose a model. Bigger = more accurate but slower. Downloads once; Wi-Fi recommended.")
+        if (choice == "groq") {
+            hint(c, "Get a free key: console.groq.com → API Keys → Create API Key. Paste it here (it stays on this phone). " +
+                "The same key also powers AI polish.")
+            field(c, "Groq API key", prefs.groqKey, password = true) { prefs.groqKey = it; groqCheck = null }
+            groqCheck?.let { hint(c, it) }
+            secondaryButton(c, "Test key") { testGroqKey() }
+            hint(c, "Optional: download an on-phone model below. Utter uses it automatically when you're " +
+                "offline or Groq's free limit is reached.")
+        } else {
+            hint(c, "Choose a model. Bigger = more accurate but slower. Downloads once; Wi-Fi recommended.")
+        }
         val selected = prefs.whisperModel
         for (m in WhisperModels.ALL) {
             val downloaded = WhisperModels.isDownloaded(this, m)
@@ -622,8 +638,26 @@ class MainActivity : Activity() {
             }
         }
         val chosen = WhisperModels.byId(selected)
-        if (chosen != null && !WhisperModels.isDownloaded(this, chosen) && !WhisperModels.isDownloading(chosen)) {
+        if (choice == "whisper" && chosen != null && !WhisperModels.isDownloaded(this, chosen) &&
+            !WhisperModels.isDownloading(chosen)
+        ) {
             hint(c, "Until a model is downloaded, Utter uses Android speech.")
+        }
+    }
+
+    private var groqCheck: String? = null
+
+    private fun testGroqKey() {
+        val key = prefs.groqKey
+        if (key.isBlank()) { groqCheck = "Paste your key first."; render(); return }
+        groqCheck = "Checking…"
+        render()
+        kotlin.concurrent.thread(name = "utter-groq-check") {
+            val problem = GroqWhisper.checkKey(key)
+            runOnUiThread {
+                groqCheck = problem ?: "✓ Key works. Whisper Cloud is ready."
+                if (!isFinishing) render()
+            }
         }
     }
 

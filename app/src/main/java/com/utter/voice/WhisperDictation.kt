@@ -21,7 +21,10 @@ import kotlin.math.sqrt
  */
 class WhisperDictation(
     private val listener: Dictation.Listener,
-    val modelFile: File,
+    /** On-phone model; also the fallback for cloud mode. Null = none downloaded. */
+    val modelFile: File?,
+    /** Groq API key for cloud transcription; null = on-phone only. */
+    val groqKey: String?,
     /** Extra words to help Whisper (names etc.), e.g. from the personal dictionary. */
     private val vocabulary: () -> List<String>,
 ) : SpeechEngine {
@@ -63,7 +66,8 @@ class WhisperDictation(
         cancelled = false
         recording = true
         listener.onListeningChanged(true)
-        WhisperEngine.preload(modelFile) // load the model while the user talks
+        // On-phone mode: load the model while the user talks.
+        if (groqKey == null && modelFile != null) WhisperEngine.preload(modelFile)
         thread(name = "utter-whisper-record") { record(rec) }
     }
 
@@ -151,12 +155,24 @@ class WhisperDictation(
             }
         }
         main.post(ticker)
-        // Whisper needs at least ~1 second of audio.
-        val audio = FloatArray(max(pcm.size, RATE + RATE / 10))
-        for (i in pcm.indices) audio[i] = pcm[i] / 32768f
-
         val lang = whisperLanguage(language)
-        val result = runCatching { WhisperEngine.transcribe(modelFile, audio, lang, prompt(lang)) }
+        var where = if (groqKey != null) "Groq" else "on phone"
+        var note: String? = null
+        val result = runCatching {
+            if (groqKey != null) {
+                try {
+                    GroqWhisper.transcribe(groqKey, pcm, RATE, lang, prompt(lang))
+                } catch (e: GroqWhisper.GroqException) {
+                    val local = modelFile ?: throw e
+                    // No internet / limit reached: use the on-phone model instead.
+                    where = "on phone"
+                    note = "Groq unavailable (${e.message}) — used on-phone Whisper"
+                    transcribeLocally(local, pcm, lang)
+                }
+            } else {
+                transcribeLocally(modelFile ?: error("No Whisper model downloaded"), pcm, lang)
+            }
+        }
         busy = false
         val took = (SystemClock.elapsedRealtime() - started) / 1000.0
         val spoke = pcm.size / RATE.toDouble()
@@ -166,13 +182,21 @@ class WhisperDictation(
                 val text = tidy(raw)
                 if (text.isNotBlank()) {
                     listener.onPhrase(text)
-                    listener.onInfo(String.format(Locale.US, "%.0f s of speech · written in %.1f s", spoke, took))
+                    listener.onInfo(note ?: String.format(Locale.US,
+                        "%.0f s of speech · written in %.1f s (%s)", spoke, took, where))
                 } else listener.onInfo("Didn't catch that")
             }.onFailure {
                 listener.onError(it.message ?: "Whisper failed")
             }
             listener.onFinished()
         }
+    }
+
+    private fun transcribeLocally(model: File, pcm: ShortArray, lang: String): String {
+        // Whisper needs at least ~1 second of audio.
+        val audio = FloatArray(max(pcm.size, RATE + RATE / 10))
+        for (i in pcm.indices) audio[i] = pcm[i] / 32768f
+        return WhisperEngine.transcribe(model, audio, lang, prompt(lang))
     }
 
     /** "ro-RO" -> "ro"; blank -> "auto" (Whisper detects the language). */
