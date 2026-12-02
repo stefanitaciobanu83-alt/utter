@@ -100,8 +100,9 @@ class Prefs(context: Context) {
         get() = sp.getString("ai_key", "") ?: ""
         set(v) = sp.edit().putString("ai_key", v.trim()).apply()
 
+    /** Blank = choose automatically from what the service offers. */
     var aiModel: String
-        get() = sp.getString("ai_model", "llama-3.1-8b-instant") ?: ""
+        get() = (sp.getString("ai_model", "") ?: "").let { if (it == "llama-3.1-8b-instant") "" else it }
         set(v) = sp.edit().putString("ai_model", v.trim()).apply()
 
     var aiStyle: String

@@ -548,7 +548,7 @@ class MainActivity : Activity() {
             field(ai, "API address", prefs.aiBaseUrl) { prefs.aiBaseUrl = it }
             field(ai, "API key", prefs.aiKey, password = true,
                 hintText = if (prefs.groqKey.isNotBlank()) "Blank = use your Groq key" else null) { prefs.aiKey = it }
-            field(ai, "Model", prefs.aiModel) { prefs.aiModel = it }
+            field(ai, "Model", prefs.aiModel, hintText = "Blank = choose automatically") { prefs.aiModel = it }
             field(ai, "Style (optional)", prefs.aiStyle, hintText = "e.g. casual tone, British spelling") { prefs.aiStyle = it }
         } else {
             hint(ai, "Off: nothing you say is sent anywhere by Utter.")
