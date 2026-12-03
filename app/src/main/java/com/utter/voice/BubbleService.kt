@@ -404,7 +404,8 @@ class BubbleService : AccessibilityService(), Dictation.Listener {
 
     // ------------------------------------------------------------------ putting the text in
 
-    private class FieldState(val text: String, val start: Int, val end: Int)
+    /** [sure] = false when the cursor position can't be trusted (paste instead of rewriting). */
+    private class FieldState(val text: String, val start: Int, val end: Int, val sure: Boolean = true)
 
     /** The focused text box, or the one dictation started in. */
     private fun currentTarget(): AccessibilityNodeInfo? {
@@ -416,10 +417,20 @@ class BubbleService : AccessibilityService(), Dictation.Listener {
     /** The box's text and cursor, or null if it can't be read (e.g. passwords). */
     private fun fieldState(node: AccessibilityNodeInfo): FieldState? {
         if (node.isPassword) return null
-        val text = if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) "" else node.text?.toString() ?: ""
-        var s = node.textSelectionStart
-        var e = node.textSelectionEnd
-        if (s < 0 || e < 0 || s > text.length || e > text.length) { s = text.length; e = text.length }
+        var text = node.text?.toString() ?: ""
+        // Empty boxes often report their placeholder ("Message", "Type a message"...) as text.
+        if (Build.VERSION.SDK_INT >= 26) {
+            if (node.isShowingHintText || (text.isNotEmpty() && text == node.hintText?.toString())) text = ""
+        }
+        if (text.isNotEmpty() && text == node.contentDescription?.toString()) text = ""
+        if (text.isEmpty()) return FieldState("", 0, 0)
+        val s = node.textSelectionStart
+        val e = node.textSelectionEnd
+        // No cursor info, or the cursor at 0 (which is also how an empty box showing a
+        // placeholder looks): we can't tell if the text is real, so paste at the cursor.
+        if (s < 0 || e < 0 || s > text.length || e > text.length || (s == 0 && e == 0)) {
+            return FieldState("", 0, 0, sure = false)
+        }
         return FieldState(text, minOf(s, e), maxOf(s, e))
     }
 
@@ -432,7 +443,7 @@ class BubbleService : AccessibilityService(), Dictation.Listener {
             return
         }
         val st = fieldState(node)
-        if (st != null) {
+        if (st != null && st.sure) {
             val before = st.text.substring(0, st.start)
             val after = st.text.substring(st.end)
             val piece = TextCleaner.fitToContext(text, before)
