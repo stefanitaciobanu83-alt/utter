@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Utter</string>
     <string name="keyboard_name">Utter Voice Keyboard</string>
+    <string name="bubble_name">Utter dictation bubble</string>
+    <string name="bubble_description">Shows a small Utter mic next to your usual keyboard (for example Samsung Keyboard). Tap it, speak, and Utter types the cleaned-up text into the text box you are in. Utter only looks at which text box is focused so it can put your words there; it does not read or collect anything else on your screen.</string>
 </resources>

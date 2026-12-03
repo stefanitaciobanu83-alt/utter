@@ -493,32 +493,10 @@ class UtterKeyboard : InputMethodService(), Dictation.Listener {
 
     /** The engine chosen in Settings if it's ready, otherwise the best fallback (with a note why). */
     private fun pickEngine(): SpeechEngine {
-        val engineChoice = prefs.engine
-        if (engineChoice == "android") return dictation
-
-        val localModel = WhisperModels.byId(prefs.whisperModel)
-            ?.takeIf { WhisperModels.isDownloaded(this, it) && WhisperLib.isLoaded }
-            ?.let { WhisperModels.file(this, it) }
-        var key: String? = null
-        if (engineChoice == "groq") {
-            key = prefs.groqKey.ifBlank { null }
-            if (key == null) {
-                engineNotice = "Add your free Groq key in Utter → Settings → Speech engine" +
-                    if (localModel != null) " — using on-phone Whisper" else " — using Android speech"
-            }
-        }
-        if (key == null && localModel == null) {
-            if (engineNotice == null) {
-                engineNotice = if (!WhisperLib.isLoaded) "Whisper can't run on this phone — using Android speech"
-                else "Whisper model not downloaded yet — using Android speech (Utter → Settings)"
-            }
-            return dictation
-        }
-        val current = whisper
-        if (current != null && current.modelFile == localModel && current.groqKey == key) return current
-        return WhisperDictation(this, localModel, key) {
-            TextCleaner.parseDictionary(prefs.dictionary).values.filter { !it.contains('\n') }
-        }.also { whisper = it }
+        val c = Engines.choose(this, prefs, this, dictation, whisper)
+        if (c.notice != null && engineNotice == null) engineNotice = c.notice
+        c.whisper?.let { whisper = it }
+        return c.engine
     }
 
     private fun hasMicPermission() =

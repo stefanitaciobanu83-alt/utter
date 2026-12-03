@@ -98,6 +98,20 @@ class Prefs(context: Context) {
         get() = sp.getString("dictionary", DEFAULT_DICTIONARY) ?: ""
         set(v) = sp.edit().putString("dictionary", v).apply()
 
+    /** Show the floating dictation bubble (when its accessibility service is on). */
+    var bubbleEnabled: Boolean
+        get() = sp.getBoolean("bubble_enabled", true)
+        set(v) = sp.edit().putBoolean("bubble_enabled", v).apply()
+
+    var bubbleRight: Boolean
+        get() = sp.getBoolean("bubble_right", true)
+        set(v) = sp.edit().putBoolean("bubble_right", v).apply()
+
+    /** How far (dp) the user dragged the bubble above its default spot. */
+    var bubbleLiftDp: Int
+        get() = sp.getInt("bubble_lift", 0)
+        set(v) = sp.edit().putInt("bubble_lift", v).apply()
+
     var aiEnabled: Boolean
         get() = sp.getBoolean("ai_enabled", false)
         set(v) = sp.edit().putBoolean("ai_enabled", v).apply()

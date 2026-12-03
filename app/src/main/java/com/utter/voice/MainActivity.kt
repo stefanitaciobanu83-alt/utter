@@ -285,9 +285,14 @@ class MainActivity : Activity() {
         val enabled = isEnabled()
         val selected = isSelected()
 
+        val bubbleOn = BubbleService.isEnabled(this)
+
         val setup = card()
         if (mic && enabled && selected) {
             row(setup, "Utter is ready", "Open any app, tap a text box, then tap the purple mic.",
+                leading = badge("✓", good))
+        } else if (mic && bubbleOn) {
+            row(setup, "Utter is ready", "Open any app, tap a text box, then tap the purple bubble next to your keyboard.",
                 leading = badge("✓", good))
         } else {
             cardTitle(setup, "Get started")
@@ -302,6 +307,28 @@ class MainActivity : Activity() {
                     startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
                 }
                 else -> primaryButton(setup, "Choose keyboard") { showKeyboardPicker() }
+            }
+        }
+
+        val bubble = card()
+        if (bubbleOn) {
+            row(bubble, "Floating bubble is on",
+                "Keep your usual keyboard. Tap the purple bubble next to it, speak, then tap it again. Drag it to move it.",
+                leading = badge("🫧", good))
+            switchRow(bubble, "Show the bubble", "Turn off to hide it for now", prefs.bubbleEnabled) { prefs.bubbleEnabled = it }
+            secondaryButton(bubble, "Accessibility settings") { openAccessibility() }
+        } else {
+            cardTitle(bubble, "Keep your own keyboard")
+            hint(bubble, "Turn on the floating bubble to dictate with Utter while you type with Samsung Keyboard " +
+                "(or any other keyboard). A small mic appears next to your keyboard: tap it, speak, tap it again.")
+            tip(bubble, "1️⃣", "Tap \"Turn on the bubble\", then Installed apps (or Downloaded apps) → " +
+                "Utter dictation bubble → turn it on → Allow.")
+            tip(bubble, "🔒", "Greyed out or \"Restricted setting\"? Android blocks this for apps not from the Play Store. " +
+                "Tap \"Open App info\" → ⋮ (top right) → Allow restricted settings, then try again.")
+            tip(bubble, "👀", "Utter only looks at which text box you're in, to put your words there. Nothing else on your screen is read.")
+            primaryButton(bubble, "Turn on the bubble") { openAccessibility() }
+            secondaryButton(bubble, "Open App info") {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
             }
         }
 
@@ -788,6 +815,11 @@ class MainActivity : Activity() {
     private fun isSelected(): Boolean {
         val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: return false
         return current.startsWith("$packageName/")
+    }
+
+    private fun openAccessibility() {
+        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            .onFailure { toast("Open Settings → Accessibility") }
     }
 
     private fun showKeyboardPicker() {
